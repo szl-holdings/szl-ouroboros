@@ -316,6 +316,7 @@ def test_workflow_finalizer_retains_prepare_failure_without_reviewer_timer(tmp_p
         "LOOP_RECEIPT": str(output), "PREPARATION_OUTCOME": "failure",
         "CODEX_CONFIGURED": "false", "CODEX_OUTCOME": "skipped",
         "OPEN_REVIEWER_OUTCOME": "skipped", "OPEN_MODEL_LABEL": "not-run",
+        "OPEN_REVIEWER_PROVIDER": "local-gguf", "OPEN_MODEL_NAME_VAR": "",
     })
     result = subprocess.run(["bash", "-c", shell], cwd=root, env=env, capture_output=True, text=True)
     assert result.returncode == 2, result.stderr
