@@ -841,6 +841,48 @@ def test_workflow_manual_reviewer_selection_preserves_automatic_behavior(
     assert receipt["codex_authority_enabled"] is (provider == "codex")
 
 
+def test_workflow_model_endpoint_lane_selects_only_with_owner_configuration(
+    tmp_path: Path,
+) -> None:
+    # Execute the checked-in selection shell with a synthetic endpoint
+    # variable and no credentials. This invokes no action, provider,
+    # model, remote source, or credential lookup.
+    output = tmp_path / "selection-output"
+    (tmp_path / "outputs").mkdir()
+    env = {
+        "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_EVENT_NAME": "schedule",
+        "GITHUB_SHA": "5" * 40,
+        "REVIEWER_MODE": "auto",
+        "CODEX_API_KEY": "",
+        "OPEN_MODEL_ENDPOINT": "https://openrouter.example/api/v1",
+    }
+    _, authority_shell = workflow_step("Detect optional Codex authority without revealing it")
+    selected = subprocess.run(
+        ["bash", "-c", authority_shell], cwd=tmp_path, env=env,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert selected.returncode == 0, selected.stderr
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert values == {"present": "false", "reviewer": "model-endpoint"}
+    receipt = json.loads((tmp_path / "outputs/reviewer-selection.json").read_text())
+    assert receipt["selected_reviewer"] == "model-endpoint"
+    assert receipt["codex_authority_enabled"] is False
+    assert "model endpoint" in selected.stdout
+    output.write_text("")
+    env["REVIEWER_MODE"] = "local-gguf"
+    forced = subprocess.run(
+        ["bash", "-c", authority_shell], cwd=tmp_path, env=env,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert forced.returncode == 0, forced.stderr
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert values == {"present": "false", "reviewer": "local-gguf"}
+    receipt = json.loads((tmp_path / "outputs/reviewer-selection.json").read_text())
+    assert receipt["selected_reviewer"] == "local-gguf"
+
+
 @pytest.mark.parametrize("choice", [
     "codex", "LOCAL-GGUF", "local-gguf\nmode=auto", "$(touch selection-must-not-execute)",
 ])
@@ -894,13 +936,35 @@ def test_workflow_manual_choice_masks_authority_and_retains_review_gates() -> No
     for name in [
         "Cache exact public reviewer model and verified wheel",
         "Install verified keyless open-model runtime",
-        "Run exact reviewer GGUF as the keyless advisory reviewer",
+        "Run the exact advisory reviewer lane selected for this run",
     ]:
         block = workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - name:", 1)[0]
         assert "if: steps.key.outputs.reviewer == 'local-gguf'" in block
-    _, local_shell = workflow_step("Run exact reviewer GGUF as the keyless advisory reviewer")
+    reviewer_lane = workflow.split(
+        "      - name: Run the exact advisory reviewer lane selected for this run\n", 1
+    )[1].split("\n      - name:", 1)[0]
+    assert (
+        "if: steps.key.outputs.reviewer == 'local-gguf' "
+        "|| steps.key.outputs.reviewer == 'model-endpoint'"
+    ) in reviewer_lane
+    assert "OPEN_MODEL_BASE_URL: ${{ vars.OPEN_MODEL_BASE_URL }}" in reviewer_lane
+    assert "OPEN_MODEL_NAME: ${{ vars.OPEN_MODEL_NAME }}" in reviewer_lane
+    assert "OPEN_MODEL_API_KEY: ${{ secrets.OPEN_MODEL_API_KEY }}" in reviewer_lane
+    assert "OPEN_MODEL_ENDPOINT: ${{ vars.OPEN_MODEL_BASE_URL }}" in authority
+    finalize_block = workflow.split(
+        "      - name: Close the loop with an exact receipt\n", 1
+    )[1].split("\n      - name:", 1)[0]
+    assert (
+        "OPEN_REVIEWER_PROVIDER: ${{ steps.key.outputs.reviewer == 'model-endpoint' "
+        "&& 'openai-compatible' || 'local-gguf' }}"
+    ) in finalize_block
+    assert "OPEN_MODEL_NAME_VAR: ${{ vars.OPEN_MODEL_NAME }}" in finalize_block
+    assert '--open-reviewer-provider "$OPEN_REVIEWER_PROVIDER"' in finalize_block
+    _, local_shell = workflow_step("Run the exact advisory reviewer lane selected for this run")
     for setting in [
-        "--provider local-gguf", "--candidate-limit 6", "--context-tokens 16384",
+        'reviewer_provider="local-gguf"', 'reviewer_provider="openai-compatible"',
+        '--provider "$reviewer_provider"',
+        "--candidate-limit 6", "--context-tokens 16384",
         "--max-tokens 1800", "--seed 749",
     ]:
         assert setting in local_shell
@@ -953,7 +1017,8 @@ def test_workflow_manual_local_receipt_and_final_gate_remain_honest(
         "OPEN_EXECUTION_RECEIPT": str(open_receipt),
         "PREPARATION_OUTCOME": "success", "CODEX_CONFIGURED": values["present"],
         "CODEX_OUTCOME": "skipped", "OPEN_REVIEWER_OUTCOME": open_outcome,
-        "OPEN_MODEL_LABEL": "pinned-gguf",
+        "OPEN_REVIEWER_PROVIDER": "local-gguf", "OPEN_MODEL_LABEL": "pinned-gguf",
+        "OPEN_MODEL_NAME_VAR": "",
     }
     _, shell = workflow_step("Close the loop with an exact receipt")
     shell = shell.replace("/tmp/ouroboros-wall-start-ms", str(wall_timer))

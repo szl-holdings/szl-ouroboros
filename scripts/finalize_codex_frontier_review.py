@@ -252,6 +252,7 @@ def finalize(
     open_reviewer_attempted: bool = False,
     open_reviewer_outcome: str = "not_attempted",
     open_reviewer_model: str = "",
+    open_reviewer_provider: str = "local-gguf",
     preparation_outcome: str = "success",
 ) -> dict[str, Any]:
     if preparation_outcome not in {"success", "failure", "cancelled", "skipped"}:
@@ -291,7 +292,9 @@ def finalize(
     active_model = (model or "codex-default") if configured else (
         open_reviewer_model or "open-reviewer"
     )
-    provider = "openai" if configured else "local-gguf"
+    if open_reviewer_provider not in {"local-gguf", "openai-compatible"}:
+        raise ReviewError("unknown open reviewer provider")
+    provider = "openai" if configured else open_reviewer_provider
 
     if not attempted:
         state = (
@@ -410,6 +413,11 @@ def main() -> int:
     parser.add_argument("--open-reviewer-attempted", choices=("true", "false"), default="false")
     parser.add_argument("--open-reviewer-outcome", default="not_attempted")
     parser.add_argument("--open-reviewer-model", default="")
+    parser.add_argument(
+        "--open-reviewer-provider",
+        choices=("local-gguf", "openai-compatible"),
+        default="local-gguf",
+    )
     parser.add_argument("--latency-ms", type=float, default=0.0)
     parser.add_argument("--wall-ms", type=float, default=0.0)
     args = parser.parse_args()
@@ -430,6 +438,7 @@ def main() -> int:
         open_reviewer_attempted=args.open_reviewer_attempted == "true",
         open_reviewer_outcome=args.open_reviewer_outcome,
         open_reviewer_model=args.open_reviewer_model,
+        open_reviewer_provider=args.open_reviewer_provider,
     )
     print(
         json.dumps(

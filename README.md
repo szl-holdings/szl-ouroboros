@@ -48,10 +48,14 @@ The default provider chain is explicit:
 
 1. use the existing pinned Codex action when `OPENAI_API_KEY` or
    `CODEX_API_KEY` is configured;
-2. otherwise run the public, exact-revision
+2. otherwise, when the owner has configured the `OPEN_MODEL_BASE_URL`
+   repository variable, run one bounded `openai-compatible` attempt against
+   that endpoint (model `OPEN_MODEL_NAME`, optional secret
+   `OPEN_MODEL_API_KEY`);
+3. otherwise run the public, exact-revision
    `SZLHOLDINGS/SZL-Qwen2.5-7B-Instruct-GGUF` locally through a verified
    `llama-cpp-python` CPU wheel;
-3. fail closed if neither reviewer produces output that passes the independent
+4. fail closed if no reviewer produces output that passes the independent
    schema, evidence, and authority validator.
 
 Manual workflow_dispatch runs also offer an optional reviewer choice:
@@ -84,7 +88,7 @@ Second Brain protected main
         ↓ exact revision + candidate SHA-256
 schema and authority replay
         ↓
-Codex OR exact public reviewer GGUF
+Codex OR owner model endpoint OR exact public reviewer GGUF
         ↓ untrusted evidence-linked structured JSON
 independent deterministic validation
         ↓
@@ -107,11 +111,16 @@ The keyless lane pins all model and runtime identity:
   `d172f3d3c8cdd194c3c47c71cb077ed6e61354a2d0f939ceeac0c8fd29999596`;
 - temperature `0`, seed `749`, one reviewer attempt, bounded context and output.
 
-No Hugging Face token is required to retrieve the public model. A local
-OpenAI-compatible endpoint can also be selected through `OPEN_MODEL_BASE_URL`;
-this supports self-hosted Ollama, vLLM, or a llama.cpp-compatible server without
-changing the receipt contract. `OPEN_MODEL_API_KEY` is optional and is never
-recorded.
+No Hugging Face token is required to retrieve the public model. An
+OpenAI-compatible endpoint also serves as the middle lane through the
+`OPEN_MODEL_BASE_URL` and `OPEN_MODEL_NAME` repository variables plus the
+optional `OPEN_MODEL_API_KEY` secret, which is never recorded or printed. The
+endpoint must be reachable from GitHub-hosted runners: an aggregator such as
+OpenRouter qualifies, while a device-local Ollama or llama.cpp server behind
+home NAT does not. The manual `local-gguf` dispatch choice always forces the
+keyless GGUF lane regardless of the endpoint variables, and an endpoint run
+remains one bounded, advisory, fail-closed attempt: an unreachable or
+unauthenticated endpoint fails the run honestly rather than falling back.
 
 The Codex lane remains pinned to `openai/codex-action`, Codex CLI `0.138.0`,
 `permission-profile: :read-only`, `safety-strategy: drop-sudo`, and the same

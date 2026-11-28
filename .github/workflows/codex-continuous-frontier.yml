@@ -187,6 +187,7 @@ jobs:
         env:
           REVIEWER_MODE: ${{ steps.selection.outputs.mode }}
           CODEX_API_KEY: ${{ steps.selection.outputs.mode == 'auto' && (secrets.OPENAI_API_KEY || secrets.CODEX_API_KEY) || '' }}
+          OPEN_MODEL_ENDPOINT: ${{ vars.OPEN_MODEL_BASE_URL }}
         run: |
           set -euo pipefail
           python - <<'PY_SELECT'
@@ -198,7 +199,8 @@ jobs:
           if mode not in {"auto", "local-gguf"}:
               raise SystemExit("::error::Invalid normalized reviewer selection")
           enabled = mode == "auto" and bool(os.environ.get("CODEX_API_KEY"))
-          selected = "codex" if enabled else "local-gguf"
+          endpoint = mode == "auto" and bool(os.environ.get("OPEN_MODEL_ENDPOINT", "").strip())
+          selected = "codex" if enabled else ("model-endpoint" if endpoint else "local-gguf")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"present={str(enabled).lower()}\nreviewer={selected}\n")
           receipt = {
@@ -216,8 +218,10 @@ jobs:
               print("Manual local-gguf selected; Codex authority is disabled for this run.")
           elif enabled:
               print("Codex API authority is configured; the existing read-only lane will run.")
+          elif endpoint:
+              print("An owner-configured model endpoint is set; the openai-compatible advisory reviewer lane will run.")
           else:
-              print("No Codex API authority is configured; the exact public reviewer GGUF will run keylessly.")
+              print("No Codex API authority or model endpoint is configured; the exact public reviewer GGUF will run keylessly.")
           PY_SELECT
 
       - name: Cache exact public reviewer model and verified wheel
@@ -268,13 +272,21 @@ jobs:
           allow-bots: true
           allow-bot-users: github-actions[bot]
 
-      - name: Run exact reviewer GGUF as the keyless advisory reviewer
+      - name: Run the exact advisory reviewer lane selected for this run
         id: open_reviewer
-        if: steps.key.outputs.reviewer == 'local-gguf'
+        if: steps.key.outputs.reviewer == 'local-gguf' || steps.key.outputs.reviewer == 'model-endpoint'
         continue-on-error: true
         shell: bash
+        env:
+          OPEN_MODEL_BASE_URL: ${{ vars.OPEN_MODEL_BASE_URL }}
+          OPEN_MODEL_NAME: ${{ vars.OPEN_MODEL_NAME }}
+          OPEN_MODEL_API_KEY: ${{ secrets.OPEN_MODEL_API_KEY }}
         run: |
           set -euo pipefail
+          reviewer_provider="local-gguf"
+          if [ "${{ steps.key.outputs.reviewer }}" = "model-endpoint" ]; then
+            reviewer_provider="openai-compatible"
+          fi
           python scripts/run_open_frontier_review.py \
             --state "$FRONTIER_STATE" \
             --candidates "$CANDIDATES" \
@@ -282,7 +294,7 @@ jobs:
             --schema schemas/codex-frontier-review.schema.json \
             --output "$REVIEW_OUTPUT" \
             --execution-receipt "$OPEN_EXECUTION_RECEIPT" \
-            --provider local-gguf \
+            --provider "$reviewer_provider" \
             --candidate-limit 6 \
             --context-tokens 16384 \
             --max-tokens 1800 \
@@ -298,6 +310,8 @@ jobs:
           CODEX_CONFIGURED: ${{ steps.key.outputs.present || 'false' }}
           CODEX_OUTCOME: ${{ steps.codex.outcome || 'skipped' }}
           OPEN_REVIEWER_OUTCOME: ${{ steps.open_reviewer.outcome || 'skipped' }}
+          OPEN_REVIEWER_PROVIDER: ${{ steps.key.outputs.reviewer == 'model-endpoint' && 'openai-compatible' || 'local-gguf' }}
+          OPEN_MODEL_NAME_VAR: ${{ vars.OPEN_MODEL_NAME }}
         run: |
           set -euo pipefail
           end_ms="$(date +%s%3N)"
@@ -320,6 +334,11 @@ jobs:
             reviewer_ms="$((end_ms - reviewer_start))"
           fi
 
+          open_reviewer_model="$OPEN_MODEL_LABEL"
+          if [ "$OPEN_REVIEWER_PROVIDER" = "openai-compatible" ]; then
+            open_reviewer_model="${OPEN_MODEL_NAME_VAR:-szl-khipu}"
+          fi
+
           python scripts/finalize_codex_frontier_review.py \
             --preparation-outcome "$PREPARATION_OUTCOME" \
             --source-receipt "$SOURCE_RECEIPT" \
@@ -332,7 +351,8 @@ jobs:
             --model "codex-cli-default" \
             --open-reviewer-attempted "$open_attempted" \
             --open-reviewer-outcome "$OPEN_REVIEWER_OUTCOME" \
-            --open-reviewer-model "$OPEN_MODEL_LABEL" \
+            --open-reviewer-provider "$OPEN_REVIEWER_PROVIDER" \
+            --open-reviewer-model "$open_reviewer_model" \
             --latency-ms "$reviewer_ms" \
             --wall-ms "$wall_ms"
 

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Wire the optional model-endpoint advisory reviewer lane between the Codex
+  and keyless GGUF lanes. When no Codex API authority exists and the owner
+  has configured the `OPEN_MODEL_BASE_URL` repository variable, the existing
+  `openai-compatible` runner performs one bounded, advisory, fail-closed
+  attempt against that endpoint (`OPEN_MODEL_NAME` variable, optional
+  `OPEN_MODEL_API_KEY` secret; never recorded). The endpoint must be
+  reachable from GitHub-hosted runners, so an OpenAI-compatible aggregator
+  qualifies while a device-local Ollama server does not. Manual local-gguf
+  dispatch still forces the keyless GGUF lane; pins, budgets, validators,
+  and the fail-closed terminal gate are unchanged. Live model qualification
+  is pending the owner's variable and secret configuration.
 - Repoint the keyless local-gguf reviewer to a stronger exact-pinned GGUF
   (`SZLHOLDINGS/SZL-Qwen2.5-7B-Instruct-GGUF`, an upstream Qwen2.5-7B-Instruct
   republish; no estate training is claimed) after the 1.5B lane produced
