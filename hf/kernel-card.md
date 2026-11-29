@@ -10,7 +10,7 @@ tags:
   - muyu
   - ayllu-nawpa-yachay
   - provenance
-  - doi:10.5281/zenodo.24239896
+  - doi:10.5281/zenodo.24240166
 ---
 
 <p><img src="https://raw.githubusercontent.com/szl-holdings/szl-brand/27d12e77fc0f9f1a0e5fae8b34adf2380d51d070/kit/logos/orbit-v2/suite/szl-icon-32.svg" alt="SZL Holdings" width="40" height="40" /></p>
@@ -20,6 +20,8 @@ tags:
 
 
 House name: **Muyu**. Shared graph: **Ayllu Ñawpa Yachay**.
+
+Cite the [szl-ouroboros software archive](https://doi.org/10.5281/zenodo.24240166) for this package. The [Ouroboros thesis](https://doi.org/10.5281/zenodo.19944926) documents the related research.
 
 Python backend source: [`szl-holdings/szl-ouroboros`](https://github.com/szl-holdings/szl-ouroboros).
 Frontend and agentic-loop product source: [`szl-holdings/platform`](https://github.com/szl-holdings/platform), package `@workspace/ouroboros-loop`. The archived repository `szl-holdings/ouroboros` is not the source. There is no Hugging Face Space for this kernel.
