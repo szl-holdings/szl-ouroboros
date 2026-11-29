@@ -1,5 +1,6 @@
 {
   "schema": "szl.hf-kernels/v1",
+  "variant_entrypoint": "root-and-nested",
   "$comment": "Consumed by .github/workflows/hf-kernel-publish.yml via scripts/szl_kernel_publish.py. This GitHub repository is the single source for the Hub kernel repo kernels/SZLHOLDINGS/szl-ouroboros (main and v1) and the only writer of the model-repo pointer SZLHOLDINGS/szl-ouroboros.",
   "kernels": [
     {
