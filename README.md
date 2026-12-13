@@ -27,6 +27,10 @@ Frontend and agentic-loop product source: [`szl-holdings/platform`](https://gith
 Hub mirror: [`kernels/SZLHOLDINGS/szl-ouroboros`](https://huggingface.co/kernels/SZLHOLDINGS/szl-ouroboros).
 Card: [`SZLHOLDINGS/szl-ouroboros`](https://huggingface.co/SZLHOLDINGS/szl-ouroboros).
 
+## Scope and data boundary
+
+The excerpt does not state whether this repository is non-clinical, whether patient data or PHI are accepted, or whether data are synthetic-only. These properties are UNKNOWN.
+
 ## Continuous frontier review
 
 `Ouroboros continuous frontier review` runs every two hours. It binds one
