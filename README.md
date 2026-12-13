@@ -27,6 +27,10 @@ Frontend and agentic-loop product source: [`szl-holdings/platform`](https://gith
 Hub mirror: [`kernels/SZLHOLDINGS/szl-ouroboros`](https://huggingface.co/kernels/SZLHOLDINGS/szl-ouroboros).
 Card: [`SZLHOLDINGS/szl-ouroboros`](https://huggingface.co/SZLHOLDINGS/szl-ouroboros).
 
+## Scope and data boundary
+
+This repository is the Python backend source for Muyu, the bounded-loop package; it is not a model and has no weights. Frontier-review metadata captures are for review only and do not admit paper text or infer full-text rights, training authority, or independently verified truth. Whether the repository is non-clinical is UNKNOWN, and its handling of patient data or PHI is UNKNOWN.
+
 ## Continuous frontier review
 
 `Ouroboros continuous frontier review` runs every two hours. It binds one
