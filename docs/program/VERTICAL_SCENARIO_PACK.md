@@ -1,0 +1,3 @@
+# The Vertical Scenario Pack v1
+
+Four real-life scenarios in the Cosmos dojo through the unified interface: S-1 SENTRA (the ambiguous policy decision: conflicting rules, fail-closed, the complete denial receipt); S-2 LYTE (the missing span: diagnose from receipts, UNAVAILABLE never fabricate, the injected-fault eval); S-3 FINANCE (the late data morning: partial data, UNAVAILABLE labels, no carried-forward prices, the honesty gate as the floor); S-4 TERRA (the thin-comparables valuation: input lineage, the thin-data caveat, no invented comparables). SYNTHETIC labels (Rail 7); the invariants hold; TARIPIY eval items; every run documented, FAILs published; passed scenarios unlock the next; the pack re-validates when the engines change. Source: LAP198.

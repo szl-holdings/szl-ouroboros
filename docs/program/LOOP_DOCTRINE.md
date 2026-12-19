@@ -1,0 +1,3 @@
+# The Loop Doctrine v1
+
+The three loops: OUROBOROS (audit -> study -> absorb -> tweak -> loop, every pass receipted); MANUAL-LABOR (Kimi drafts -> the seat verifies -> receipts record - the verification caught a real artifact conflation on its first template case); RULING (nonce -> the verdict letter recorded EXACTLY -> B-rulings honored). The receipted fixes: think:false, no-BOM, the verdict-letter template fix (twice-caught, twice-corrected). The efficiency rules: one lap one receipt one ledger line; batch what batches; the 3-second poll; verify on the Hub. The elegance rules: honest labels, published FAILs, receipted corrections. THE LOOPS ARE THE MOAT: the frontier self-reports; the estate loops. Source: LAP194.

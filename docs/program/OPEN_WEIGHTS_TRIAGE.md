@@ -1,0 +1,3 @@
+# The Open-Weights Triage
+
+The 2026 open-weight landscape: Qwen, DeepSeek (V3+ MIT), gpt-oss (Apache-2.0), Mistral (mixed), Llama (community license), the specialists. The triage: PERMISSIVE (Apache-2.0/MIT - usable as teachers/distillation sources where the license permits) vs BESPOKE (restricted - study only, no training use without license review). The gated training uses: the dojo flagship teachers ARE open-weight models; distillation from permissively-licensed teachers only, receipted; the weights as C14 architecture lessons; the students bases permissively licensed (Qwen3.5-9B). The gates: license/provenance per artifact; credential scans; the reviewed pipeline; the 8 heldouts never touched; NO blanket raw-weight ingestion. Source: LAP195.
