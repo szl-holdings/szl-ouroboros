@@ -1,0 +1,3 @@
+# The Provable Verticals Program
+
+The vertical engines (sentra, lyte, finance, terra) are bounded deterministic systems - their black boxes CAN be proven. The harness: property-based invariant tests (bounded responses, honest truth labels, no fabricated data, receipt emission, fail-closed), contract tests, negative controls, replay-hash gating, the unified receipt format. The trainees prove the engines BY TRYING TO BREAK THEM: find-the-counterexample exercises (receipted ATTEMPT-class; a counterexample = the engine fixed + the student receipt + the FAIL published). Scoped proof claims: the tested invariants for the tested input classes - the scope ships with every result. Source: LAP189 (wave-logs mesh/2026-12-20/ouroboros/lap189-provable-verticals/).
