@@ -422,7 +422,10 @@ def expected_tokens_per_step(alpha_acc: float, draft_length: int) -> float:
     """
     if isinstance(alpha_acc, bool) or not isinstance(alpha_acc, (int, float)):
         raise ValueError("alpha_acc must be a finite number in [0, 1]")
-    alpha = float(alpha_acc)
+    try:
+        alpha = float(alpha_acc)
+    except OverflowError as exc:
+        raise ValueError("alpha_acc must be a finite number in [0, 1]") from exc
     if not math.isfinite(alpha) or not 0.0 <= alpha <= 1.0:
         raise ValueError("alpha_acc must be a finite number in [0, 1]")
     if isinstance(draft_length, bool) or not isinstance(draft_length, int) or draft_length < 0:

@@ -126,7 +126,7 @@ def test_bad_draft_length_rejected(bad_k):
         ou.prefix_spec_accounting([_full()], draft_length=bad_k)
 
 
-@pytest.mark.parametrize("bad_alpha", [-0.1, 1.1, math.nan, math.inf, True, None])
+@pytest.mark.parametrize("bad_alpha", [-0.1, 1.1, math.nan, math.inf, True, None, 10**1000])
 def test_expected_tokens_rejects_bad_alpha(bad_alpha):
     with pytest.raises(ValueError):
         ou.expected_tokens_per_step(bad_alpha, 4)
