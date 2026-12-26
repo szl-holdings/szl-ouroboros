@@ -1,0 +1,19 @@
+{
+  "schema": "szl.ouroboros.blackwell-admission.policy.v1",
+  "status": "UNPOPULATED: real forever-home pins require operator capture, independent review and Stephen's explicit approval",
+  "host": {
+    "host_key_sha256_fingerprints": []
+  },
+  "gpus": [],
+  "model": {
+    "label": "SZL-Qwen2.5-7B-Instruct-Q4_K_M",
+    "weights_sha256": null,
+    "manifest_sha256": null,
+    "size_bytes": null,
+    "total_layers": null
+  },
+  "lease_ttl_seconds": 120,
+  "max_measurement_age_seconds": 30,
+  "max_attestation_age_seconds": 300,
+  "vram_cap_bytes": 30064771072
+}
