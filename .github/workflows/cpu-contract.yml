@@ -55,5 +55,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check pytest
+          python -m pip install --disable-pip-version-check pytest -r requirements-test.txt
           python -m pytest tests -q --tb=short

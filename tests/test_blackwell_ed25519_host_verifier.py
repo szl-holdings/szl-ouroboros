@@ -228,6 +228,22 @@ def test_opt_in_flag_does_not_weaken_pinned_default(ew):
     assert result.receipt["facts"]["host_verifier_id"] == "ed25519-pinned-v1"
 
 
+def test_missing_crypto_backend_refuses_valid_signature(ew, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_crypto(name, *a, **k):
+        if name == "cryptography" or name.startswith("cryptography."):
+            raise ImportError("cryptography unavailable")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_crypto)
+    result = ew.run()
+    refused(result, ew)
+    assert result.receipt["facts"]["host_verifier_id"] == "ed25519-pinned-v1"
+
+
 def test_shipped_policy_stays_empty_and_refuses():
     raw = json.loads((ROOT / "policy" / "blackwell-admission.policy.json").read_text())
     assert raw["host"]["host_key_sha256_fingerprints"] == []

@@ -1,0 +1,5 @@
+# Test-only dependencies. The pinned Ed25519 host-key verifier in
+# scripts/blackwell_admission.py imports cryptography lazily and refuses
+# (fails closed) when it is absent; the admission tests need it to sign
+# synthetic attestations and to prove real verification.
+cryptography==50.0.0
