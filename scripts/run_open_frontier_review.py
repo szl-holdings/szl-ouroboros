@@ -8,9 +8,10 @@ The full frontier JSON Schema is not compiled into a native model grammar.
 Generated JSON is always untrusted: the existing independent validator admits
 it or replaces it with an explicit BLOCKED receipt with no action authority.
 
-The default provider is the public exact-revision SZL keyless reviewer GGUF through a
-verified llama-cpp-python CPU wheel. An explicitly configured OpenAI-compatible
-local endpoint (Ollama, vLLM, or llama.cpp server) is also supported. No API key,
+Historical provider implementations are retained for isolated synthetic tests.
+Live execution is HOLD: no trusted Blackwell host/lease/model admission is wired.
+The old CPU-only GGUF and endpoint fallback cannot qualify by configuration alone.
+No API key,
 private graph, training, execution, merge, deployment, promotion, or provider
 mutation authority is granted by this module.
 """
@@ -583,7 +584,13 @@ def verify_model_file(
         raise OpenReviewerError("pinned open-weight model SHA-256 mismatch")
 
 
+def require_live_review_admission() -> None:
+    """Fail closed until a trusted, independently verified Blackwell lease exists."""
+    raise OpenReviewerError("LIVE_REVIEW_HOLD: verified Blackwell admission unavailable")
+
+
 def resolve_model_path(explicit: Path | None) -> Path:
+    require_live_review_admission()
     if explicit is not None:
         path = explicit.expanduser().resolve()
     else:
@@ -703,6 +710,7 @@ def run_local_gguf(
     seed: int,
 ) -> tuple[str, dict[str, Any]]:
     """Generate one bounded JSON object; Python still owns review admission."""
+    require_live_review_admission()
     grammar_text = build_compact_generation_grammar(runtime_schema)
     try:
         from llama_cpp import Llama, LlamaGrammar
@@ -808,6 +816,7 @@ def run_openai_compatible(
     api_key: str | None,
 ) -> tuple[str, dict[str, Any]]:
     """Use a local OpenAI-compatible endpoint; validate independently afterward."""
+    require_live_review_admission()
     del runtime_schema  # the endpoint generates; Python owns schema admission
     url = normalize_chat_url(base_url)
     payload = {
@@ -970,6 +979,7 @@ def main() -> int:
     parser.add_argument("--context-tokens", type=int, default=DEFAULT_CONTEXT)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     args = parser.parse_args()
+    require_live_review_admission()
 
     source, candidates = load_verified_inputs(
         state_path=args.state,
