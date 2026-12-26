@@ -60,6 +60,9 @@ __all__ = [
     "classify_exit",
     "explain",
     "selfcheck",
+    "prefix_spec_accounting",
+    "expected_tokens_per_step",
+    "PREFIX_SPEC_FIELDS",
     "LOOP_DOCTRINE",
     "LOOP_TIMING_BASIS",
     "LOOP_EXITS",
@@ -360,4 +363,194 @@ def selfcheck() -> Dict[str, Any]:
             and t["deadHopMs"] == 220
         ),
         "lambda_status": "Conjecture 1 (open) — untouched by loop-tax accounting",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Prefix-reuse and speculative-acceptance accounting (DERIVED, fail closed)     #
+# --------------------------------------------------------------------------- #
+PREFIX_SPEC_FIELDS = (
+    "prefix_hit_tokens",
+    "prompt_tokens",
+    "draft_accepted",
+    "draft_proposed",
+    "queue_ms",
+    "prefill_ms",
+    "decode_ms",
+)
+_MAX_TOKENS = 10**9
+
+
+def _token_count(value: Any, field: str) -> int:
+    """Admit token counts as nonnegative ints only (no bools, floats or text)."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_TOKENS:
+        raise ValueError(f"{field} must be an int between 0 and {_MAX_TOKENS}")
+    return value
+
+
+def _optional_ms(attempt: Dict[str, Any], field: str) -> Optional[float]:
+    if field not in attempt or attempt[field] is None:
+        return None
+    return _milliseconds(attempt[field], field)
+
+
+def _attempt_prefix(attempt: Dict[str, Any]) -> tuple[Optional[int], Optional[int]]:
+    hit = attempt.get("prefix_hit_tokens")
+    prompt = attempt.get("prompt_tokens")
+    hit = None if hit is None else _token_count(hit, "prefix_hit_tokens")
+    prompt = None if prompt is None else _token_count(prompt, "prompt_tokens")
+    if hit is not None and prompt is not None and hit > prompt:
+        raise ValueError("prefix_hit_tokens must not exceed prompt_tokens")
+    return hit, prompt
+
+
+def _attempt_draft(attempt: Dict[str, Any]) -> tuple[Optional[int], Optional[int]]:
+    acc = attempt.get("draft_accepted")
+    prop = attempt.get("draft_proposed")
+    acc = None if acc is None else _token_count(acc, "draft_accepted")
+    prop = None if prop is None else _token_count(prop, "draft_proposed")
+    if acc is not None and prop is not None and acc > prop:
+        raise ValueError("draft_accepted must not exceed draft_proposed")
+    return acc, prop
+
+
+def expected_tokens_per_step(alpha_acc: float, draft_length: int) -> float:
+    """DERIVED E_k = (1 - alpha^(k+1)) / (1 - alpha) under i.i.d. acceptance.
+
+    E_k = k + 1 when alpha == 1 (the geometric sum's removable singularity).
+    This is an expectation under an assumption, never a measured speedup.
+    """
+    if isinstance(alpha_acc, bool) or not isinstance(alpha_acc, (int, float)):
+        raise ValueError("alpha_acc must be a finite number in [0, 1]")
+    try:
+        alpha = float(alpha_acc)
+    except OverflowError as exc:
+        raise ValueError("alpha_acc must be a finite number in [0, 1]") from exc
+    if not math.isfinite(alpha) or not 0.0 <= alpha <= 1.0:
+        raise ValueError("alpha_acc must be a finite number in [0, 1]")
+    if isinstance(draft_length, bool) or not isinstance(draft_length, int) or draft_length < 0:
+        raise ValueError("draft_length must be a nonnegative int")
+    if alpha == 1.0:
+        return float(draft_length + 1)
+    return (1.0 - alpha ** (draft_length + 1)) / (1.0 - alpha)
+
+
+def prefix_spec_accounting(
+    attempts: Sequence[Dict[str, Any]],
+    draft_length: Optional[int] = None,
+) -> Dict[str, Any]:
+    """DERIVED prefix-reuse and speculative-acceptance accounting over attempts.
+
+    Optional per-attempt fields: prefix_hit_tokens, prompt_tokens,
+    draft_accepted, draft_proposed, queue_ms, prefill_ms, decode_ms.
+
+      - prefixReuseRatio = Σ prefix_hit_tokens / Σ prompt_tokens
+      - acceptanceRate   = Σ draft_accepted / Σ draft_proposed
+      - expectedTokensPerStep = E_k at acceptanceRate for draft_length k
+
+    A ratio is computed only when EVERY attempt carries both of its fields;
+    otherwise it is None and labelled UNAVAILABLE (a missing observation is
+    never counted as 0). Ratios outside [0, 1] (hit > prompt, accepted >
+    proposed), negative, non-finite, boolean or non-integer counts raise
+    ValueError instead of being clamped. A zero denominator is UNAVAILABLE.
+    With no attempts every derived value is UNAVAILABLE. Existing loop-tax
+    fields are not read or modified here.
+    """
+    attempts = list(attempts)
+    for a in attempts:
+        if not isinstance(a, dict):
+            raise ValueError("each attempt must be a dict")
+    if draft_length is not None and (
+        isinstance(draft_length, bool) or not isinstance(draft_length, int) or draft_length < 0
+    ):
+        raise ValueError("draft_length must be a nonnegative int")
+
+    prefix_rows = [_attempt_prefix(a) for a in attempts]
+    draft_rows = [_attempt_draft(a) for a in attempts]
+
+    reasons: Dict[str, str] = {}
+    if not attempts:
+        hit_sum = prompt_sum = None
+        r_prefix = None
+        reasons["prefixReuseRatio"] = "NO_ATTEMPTS"
+    elif any(h is None or p is None for h, p in prefix_rows):
+        hit_sum = prompt_sum = None
+        r_prefix = None
+        reasons["prefixReuseRatio"] = "PREFIX_FIELDS_MISSING"
+    else:
+        hit_sum = sum(h for h, _ in prefix_rows)
+        prompt_sum = sum(p for _, p in prefix_rows)
+        if prompt_sum == 0:
+            r_prefix = None
+            reasons["prefixReuseRatio"] = "ZERO_PROMPT_TOKENS"
+        else:
+            r_prefix = hit_sum / prompt_sum
+
+    if not attempts:
+        acc_sum = prop_sum = None
+        alpha = None
+        reasons["acceptanceRate"] = "NO_ATTEMPTS"
+    elif any(c is None or d is None for c, d in draft_rows):
+        acc_sum = prop_sum = None
+        alpha = None
+        reasons["acceptanceRate"] = "DRAFT_FIELDS_MISSING"
+    else:
+        acc_sum = sum(c for c, _ in draft_rows)
+        prop_sum = sum(d for _, d in draft_rows)
+        if prop_sum == 0:
+            alpha = None
+            reasons["acceptanceRate"] = "ZERO_DRAFT_PROPOSED"
+        else:
+            alpha = acc_sum / prop_sum
+
+    if alpha is None:
+        e_k = None
+        reasons["expectedTokensPerStep"] = "ACCEPTANCE_RATE_UNAVAILABLE"
+    elif draft_length is None:
+        e_k = None
+        reasons["expectedTokensPerStep"] = "DRAFT_LENGTH_NOT_DECLARED"
+    else:
+        e_k = expected_tokens_per_step(alpha, draft_length)
+
+    timing: Dict[str, Any] = {}
+    timing_labels: Dict[str, str] = {}
+    for field in ("queue_ms", "prefill_ms", "decode_ms"):
+        vals = [_optional_ms(a, field) for a in attempts]
+        key = {"queue_ms": "queueMs", "prefill_ms": "prefillMs", "decode_ms": "decodeMs"}[field]
+        if attempts and all(v is not None for v in vals):
+            timing[key] = _finite_total(sum(vals))
+            timing_labels[key] = "MEASURED (Σ per-attempt " + field + ")"
+        else:
+            timing[key] = None
+            timing_labels[key] = "UNAVAILABLE"
+            reasons[key] = "NO_ATTEMPTS" if not attempts else field.upper() + "_MISSING"
+
+    return {
+        "attemptCount": len(attempts),
+        "prefixHitTokens": hit_sum,
+        "promptTokens": prompt_sum,
+        "prefixReuseRatio": r_prefix,
+        "draftAccepted": acc_sum,
+        "draftProposed": prop_sum,
+        "acceptanceRate": alpha,
+        "draftLength": draft_length,
+        "expectedTokensPerStep": e_k,
+        **timing,
+        "labels": {
+            "prefixHitTokens": "MEASURED" if hit_sum is not None else "UNAVAILABLE",
+            "promptTokens": "MEASURED" if prompt_sum is not None else "UNAVAILABLE",
+            "prefixReuseRatio": "DERIVED" if r_prefix is not None else "UNAVAILABLE",
+            "draftAccepted": "MEASURED" if acc_sum is not None else "UNAVAILABLE",
+            "draftProposed": "MEASURED" if prop_sum is not None else "UNAVAILABLE",
+            "acceptanceRate": "DERIVED" if alpha is not None else "UNAVAILABLE",
+            "expectedTokensPerStep": "DERIVED" if e_k is not None else "UNAVAILABLE",
+            **timing_labels,
+        },
+        "unavailableReasons": reasons,
+        "basis": (
+            "prefixReuseRatio and acceptanceRate are DERIVED ratios of summed MEASURED "
+            "counts; expectedTokensPerStep assumes i.i.d. per-token draft acceptance "
+            "(Leviathan et al.). None of these is a measured speedup, and this kernel "
+            "does not schedule a GPU."
+        ),
     }
