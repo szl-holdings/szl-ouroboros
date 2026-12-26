@@ -48,8 +48,17 @@ CPU, a hosted runner, or an endpoint. Unknown evidence stays `UNKNOWN` / `NOT_RU
   a malformed record, or a missing lease directory → `LEASE_UNAVAILABLE`.
 - Short TTL (default 120 s, max 600 s) with heartbeat renewal after load. Expired, revoked, stolen
   (different `lease_id`) or released → `LEASE_EXPIRED`.
-- Ownership is re-checked immediately before generation and immediately before the receipt is
-  written. The lease is released on every exit path, including exceptions.
+- A separate per-GPU metadata lock (<GPU-UUID>.lease.mutex) serializes the short transactions
+  for acquisition, heartbeat, revocation, success publication and cleanup. It waits at most two
+  seconds. A stale heartbeat cannot overwrite a completed revocation. A failed revocation returns
+  false and must be investigated. The long-lived GPU lock remains exclusive and non-blocking.
+- A manager may shorten the policy TTL but cannot extend it. The controller rechecks the complete
+  record after hashing and before load, generation and successful publication. Changes to identity,
+  model, issue time or lease timing outside a controller renewal invalidate the run. The lease is
+  released on every exit path, including exceptions.
+- When an unload callback is supplied it must complete before a success receipt is possible.
+  Failure discards the output. On prior refusal, cleanup preserves the original reason code. An
+  unwritable refusal receipt reports receipt_write_failed=true to the caller without a raw path.
 
 ## 3. Exact model SHA-256 pin
 
@@ -67,7 +76,8 @@ CPU, a hosted runner, or an endpoint. Unknown evidence stays `UNKNOWN` / `NOT_RU
   `-1`, missing, bool or text refuse). The process PID must appear in the NVML compute-process list for
   the pinned GPU UUID with a positive VRAM figure.
 - Per-process VRAM must be ≤ `28 * 1024**3` bytes (30064771072). Exactly 28 GiB passes; 28 GiB + 1
-  byte → `VRAM_CAP_EXCEEDED`. Policy may tighten the cap, never raise it.
+  byte → `VRAM_CAP_EXCEEDED`. Policy may tighten the cap, never raise it. The receipt records the
+  effective policy cap.
 - Measurement must be fresh (`max_measurement_age_seconds`, default 30 s). Missing, stale, future or
   non-numeric → `GPU_RESIDENCY_UNPROVEN`. Measured VRAM, GPU UUID and timestamp go into the receipt.
 

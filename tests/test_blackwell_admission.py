@@ -538,10 +538,12 @@ def test_flock_contention_refuses_second_holder(world):
 
 def test_flock_contention_across_processes(world):
     lock = world.lease_dir / f"{GPU_UUID}.lock"
+    lock_script = (
+        "import fcntl,os,sys,time;fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT);"
+        "fcntl.flock(fd,fcntl.LOCK_EX);print('locked',flush=True);time.sleep(30)"
+    )
     holder = subprocess.Popen(
-        [sys.executable, "-c",
-         "import fcntl,os,sys,time;fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT);"
-         "fcntl.flock(fd,fcntl.LOCK_EX);print('locked',flush=True);time.sleep(30)", str(lock)],
+        [sys.executable, "-c", lock_script, str(lock)],
         stdout=subprocess.PIPE, text=True,
     )
     try:
@@ -675,9 +677,11 @@ def test_lease_released_on_exception_in_load(world):
 
 def test_held_lease_context_manager_releases_on_exception(world):
     lm = world.lease_manager()
-    with pytest.raises(RuntimeError):
+    def fail_while_held():
         with lm.acquire(gpu_uuid=GPU_UUID, owner="o", run_id="r", model_sha256=world.weights_sha):
             raise RuntimeError("boom")
+
+    pytest.raises(RuntimeError, fail_while_held)
     assert not list(world.lease_dir.glob("*.lease.json"))
     _assert_lock_free(world.lease_dir, GPU_UUID)
 
@@ -966,3 +970,144 @@ def test_shortened_expiry_with_recent_heartbeat_is_expired(world):
         held.check()
     assert exc.value.code == "LEASE_EXPIRED"
     held.release()
+
+
+# Lease changes and late failures must never produce a success receipt.
+@pytest.mark.parametrize("field,value", [
+    ("controller_id", "another-controller"),
+    ("model_sha256", "a" * 64),
+    ("issued_at", T0 - 1),
+    ("heartbeat_at", T0 + 1),
+    ("expires_at", T0 + 1000),
+])
+def test_lease_record_changes_discard_output(world, field, value):
+    def mutate():
+        path = world.lease_dir / f"{GPU_UUID}.lease.json"
+        raw = json.loads(path.read_text())
+        raw[field] = value
+        path.write_text(json.dumps(raw))
+
+    world.on_generate = mutate
+    result = world.run()
+    assert result.reason_code == "LEASE_EXPIRED" and result.output is None
+    assert result.receipt["checks"]["lease_before_receipt"] == ba.FAIL
+    _assert_lock_free(world.lease_dir, GPU_UUID)
+
+
+def test_expired_lease_after_hash_does_not_load(world, monkeypatch):
+    original = ba.verify_model_file
+
+    def slow_hash(*args, **kwargs):
+        verified = original(*args, **kwargs)
+        world.clock.t += 61
+        return verified
+
+    monkeypatch.setattr(ba, "verify_model_file", slow_hash)
+    assert_refused(world.run(), "LEASE_EXPIRED", world)
+    assert world.events == []
+
+
+def test_cleanup_failure_prevents_admission(world):
+    def fail_unload(handle):
+        world.events.append(("unload",))
+        raise RuntimeError(SECRET_MARKER)
+
+    r = assert_refused(world.run(unload=fail_unload), "GPU_RESIDENCY_UNPROVEN", world)
+    assert world.events.count(("unload",)) == 1
+    assert SECRET_MARKER not in json.dumps(r)
+
+
+def test_receipt_write_failure_is_observable_and_redacted(world, monkeypatch):
+    def fail_write(receipt, path):
+        raise OSError(SECRET_MARKER)
+
+    monkeypatch.setattr(ba, "write_receipt", fail_write)
+    world.n_gpu_layers = 0
+    result = world.run()
+    assert result.decision == ba.REFUSE and result.output is None
+    assert result.reason_code == "GPU_RESIDENCY_UNPROVEN"
+    assert result.receipt["receipt_write_failed"] is True
+    assert SECRET_MARKER not in json.dumps(result.receipt)
+    _assert_lock_free(world.lease_dir, GPU_UUID)
+
+
+def test_lower_policy_cap_is_recorded_in_receipt(world):
+    world.policy_raw["vram_cap_bytes"] = 8 * GIB
+    r = assert_refused(world.run(), "VRAM_CAP_EXCEEDED", world)
+    assert r["facts"]["vram_cap_bytes"] == 8 * GIB
+
+
+def test_heartbeat_and_revocation_are_serialized(world, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    lm = world.lease_manager()
+    writing, resume, attempt = Event(), Event(), Event()
+    original = ba._atomic_write_json
+
+    def pause_renewal(path, payload):
+        if payload.get("heartbeat_at") == T0 + 10 and not payload.get("revoked"):
+            writing.set()
+            if not resume.wait(5):
+                raise RuntimeError("heartbeat did not resume")
+        original(path, payload)
+
+    def revoke():
+        attempt.set()
+        return lm.revoke(gpu_uuid=GPU_UUID, lease_id=held.lease_id)
+
+    with lm.acquire(gpu_uuid=GPU_UUID, owner="o", run_id="r", model_sha256=world.weights_sha) as held:
+        world.clock.t += 10
+        monkeypatch.setattr(ba, "_atomic_write_json", pause_renewal)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            renewal = pool.submit(held.heartbeat)
+            try:
+                assert writing.wait(2)
+                revocation = pool.submit(revoke)
+                assert attempt.wait(2)
+                # The renewer owns the metadata transaction until its write completes.
+                from concurrent.futures import TimeoutError as WaitTimeout
+                with pytest.raises(WaitTimeout):
+                    revocation.result(timeout=0.1)
+            finally:
+                resume.set()
+            renewal.result(timeout=2)
+            assert revocation.result(timeout=2) is True
+        with pytest.raises(ba.AdmissionRefused) as exc:
+            held.check()
+        assert exc.value.code == ba.LEASE_EXPIRED
+
+
+def test_manager_cannot_issue_a_longer_lease_than_policy(world):
+    controller = world.controller()
+    controller.leases = ba.LeaseManager(world.lease_dir, ttl_seconds=61, clock=world.clock)
+    assert_refused(controller.run(world.request()), "LEASE_UNAVAILABLE", world)
+    assert world.events == []
+
+
+def test_short_writes_complete_before_publication(world, monkeypatch):
+    original = os.write
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", lambda fd, data: original(fd, data[:15]))
+        result = world.run()
+    assert result.decision == ba.ADMIT
+    assert json.loads((world.tmp / "receipt.json").read_text()) == result.receipt
+
+
+def test_interrupted_write_preserves_old_file_and_removes_temp(tmp_path, monkeypatch):
+    target = tmp_path / "original.json"
+    target.write_text("{}")
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", lambda fd, data: 0)
+        with pytest.raises(OSError):
+            ba._atomic_write_json(target, {"changed": True})
+    assert target.read_text() == "{}"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_expiry_during_unload_blocks_success(world):
+    def slow_unload(handle):
+        world.clock.t += 61
+
+    r = assert_refused(world.run(unload=slow_unload), "LEASE_EXPIRED", world)
+    assert r["checks"]["lease_before_receipt"] == ba.FAIL
