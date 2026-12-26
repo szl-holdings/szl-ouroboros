@@ -161,10 +161,14 @@ class World:
     def controller(self, **kw) -> ba.BlackwellAdmissionController:
         policy = ba.parse_policy(self.policy_raw)
         leases = ba.LeaseManager(self.lease_dir, ttl_seconds=policy.lease_ttl_seconds, clock=self.clock)
+        verifier = kw.pop("host_signature_verifier", fake_signature_verifier)
+        if verifier is not None:
+            # Synthetic fake verifiers are injected, so they must opt in explicitly.
+            kw.setdefault("allow_unreviewed_host_verifier", True)
         return ba.BlackwellAdmissionController(
             policy,
             lease_manager=leases,
-            host_signature_verifier=kw.pop("host_signature_verifier", fake_signature_verifier),
+            host_signature_verifier=verifier,
             attestation_verifier=kw.pop("attestation_verifier", fake_attestation_verifier),
             clock=self.clock,
             **kw,
