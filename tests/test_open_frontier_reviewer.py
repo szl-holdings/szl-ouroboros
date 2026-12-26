@@ -579,6 +579,8 @@ def test_local_gguf_uses_bounded_grammar_without_response_format_override(
     fake_module.Llama = FakeLlama
     fake_module.LlamaGrammar = FakeGrammar
     monkeypatch.setitem(sys.modules, "llama_cpp", fake_module)
+    # This fixture has already replaced the complete model runtime.
+    monkeypatch.setattr("scripts.run_open_frontier_review.require_live_review_admission", lambda: None)
     content, metadata = run_local_gguf(
         messages=[{"role": "user", "content": "Return JSON."}],
         runtime_schema=build_runtime_schema(
@@ -677,6 +679,8 @@ def test_endpoint_records_finish_reason_for_independent_admission(
     monkeypatch.setattr(
         "scripts.run_open_frontier_review.urllib.request.urlopen", fake_urlopen
     )
+    # This fixture has already replaced the complete HTTP transport.
+    monkeypatch.setattr("scripts.run_open_frontier_review.require_live_review_admission", lambda: None)
     content, metadata = run_openai_compatible(
         base_url="http://127.0.0.1:8000",
         model_name="local-model",
@@ -970,7 +974,15 @@ def test_workflow_manual_choice_masks_authority_and_retains_review_gates() -> No
         assert setting in local_shell
     assert "            outputs/reviewer-selection.json\n" in workflow
     assert "\npermissions:\n  contents: read\n" in workflow
-    assert "if: github.event_name != 'pull_request'" in workflow
+    assert "if: ${{ false }}" in workflow
+    review_job = workflow.split("\n  review:\n", 1)[1]
+    assert review_job.index("name: Require verified Blackwell admission") < review_job.index(
+        "name: Checkout exact controller source"
+    )
+    _, denial_shell = workflow_step("Require verified Blackwell admission")
+    denied = subprocess.run(["bash", "-c", denial_shell], capture_output=True, text=True)
+    assert denied.returncode == 1
+    assert "LIVE_REVIEW_HOLD" in denied.stdout
 
 
 @pytest.mark.parametrize("review_state,open_outcome,accepted", [
@@ -1057,3 +1069,43 @@ def test_workflow_manual_local_receipt_and_final_gate_remain_honest(
         capture_output=True, text=True, timeout=10,
     )
     assert (enforced.returncode == 0) is accepted
+
+
+@pytest.mark.parametrize("provider", ["auto", "local-gguf", "openai-compatible"])
+def test_live_cli_denied_before_any_inputs_or_outputs(tmp_path: Path, provider: str) -> None:
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "OPEN_MODEL_BASE_URL": "http://127.0.0.1:1",
+           "OPEN_MODEL_API_KEY": "synthetic-not-a-secret",
+           "SZL_BLACKWELL_ADMITTED": "true"}
+    missing = str(tmp_path / "missing.json")
+    output = tmp_path / "review.json"
+    receipt = tmp_path / "receipt.json"
+    result = subprocess.run(
+        [sys.executable, "-B", str(root / "scripts/run_open_frontier_review.py"),
+         "--state", missing, "--candidates", missing, "--source-receipt", missing,
+         "--schema", missing, "--output", str(output), "--execution-receipt",
+         str(receipt), "--provider", provider, "--model-path", missing],
+        cwd=root, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 2
+    assert "LIVE_REVIEW_HOLD" in result.stderr
+    assert not output.exists() and not receipt.exists()
+
+
+def test_direct_live_entrypoints_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import run_open_frontier_review as reviewer
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Live transport or grammar construction must not execute")
+
+    monkeypatch.setattr(reviewer.urllib.request, "urlopen", forbidden)
+    monkeypatch.setattr(reviewer, "build_compact_generation_grammar", forbidden)
+    with pytest.raises(OpenReviewerError, match="LIVE_REVIEW_HOLD"):
+        reviewer.resolve_model_path(None)
+    with pytest.raises(OpenReviewerError, match="LIVE_REVIEW_HOLD"):
+        reviewer.run_local_gguf(messages=[], runtime_schema={}, model_path=Path("absent"),
+                                max_tokens=1, context_tokens=1, seed=1)
+    with pytest.raises(OpenReviewerError, match="LIVE_REVIEW_HOLD"):
+        reviewer.run_openai_compatible(base_url="http://127.0.0.1:1", model_name="fake",
+                                       messages=[], runtime_schema={}, max_tokens=1,
+                                       seed=1, api_key=None)

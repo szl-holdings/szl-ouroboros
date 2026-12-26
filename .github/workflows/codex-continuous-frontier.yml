@@ -27,7 +27,7 @@ name: Ouroboros continuous frontier review
         required: false
         default: "manual frontier review"
       reviewer:
-        description: "Reviewer for this manual run; local-gguf disables the Codex lane"
+        description: "Legacy reviewer selector (inert while live review admission is HOLD)"
         type: choice
         required: false
         default: auto
@@ -94,9 +94,19 @@ jobs:
             tests/test_ouroboros.py
           git diff --check
 
+      - name: Report live reviewer admission HOLD
+        shell: bash
+        run: |
+          echo "::notice::LIVE_REVIEW_HOLD: verified Blackwell lease and model admission unavailable; fixture tests only."
+          echo "Live reviewer: HOLD (fixture CI only; no model execution attempted)." >> "$GITHUB_STEP_SUMMARY"
+
   review:
-    name: Run one read-only frontier review
-    if: github.event_name != 'pull_request'
+    # Do not launch a hosted runner, check out source, cache weights, install a
+    # runtime, or contact a provider while no verified Blackwell admission exists.
+    # Restore a live lane only in a reviewed change with a trusted host/lease/pin
+    # verifier, not by toggling this condition or injecting an environment flag.
+    name: Live frontier review (HOLD pending verified Blackwell admission)
+    if: ${{ false }}
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -111,6 +121,12 @@ jobs:
       LOOP_RECEIPT: outputs/ouroboros-frontier-loop-receipt.json
       OPEN_MODEL_LABEL: SZLHOLDINGS/SZL-Qwen2.5-7B-Instruct-GGUF@e016973495381872a3008566610b8126f1941eee:Qwen2.5-7B-Instruct-Q4_K_M.gguf
     steps:
+      - name: Require verified Blackwell admission
+        shell: bash
+        run: |
+          echo "::error::LIVE_REVIEW_HOLD: independent Blackwell host, exclusive lease and exact model verification are not wired."
+          exit 1
+
       - name: Harden runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
