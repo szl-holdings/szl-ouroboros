@@ -35,7 +35,7 @@ needs real forever-home pins, independent review and Stephen's explicit
 approval (docs/BLACKWELL_ADMISSION_CONTRACT.md).
 
 Security checks never rely on assert (safe under python -O).
-Standard library only; POSIX (fcntl) is required for the lease.
+The default host verifier requires cryptography. The lease requires POSIX fcntl.
 """
 from __future__ import annotations
 
@@ -51,6 +51,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -410,6 +411,11 @@ HOST_ATTESTATION_CONTEXT = "SZL-OUROBOROS-BLACKWELL-HOST-ATTESTATION-V1"
 _USE_PINNED_ED25519 = object()
 
 
+def _valid_challenge(value: Any) -> bool:
+    """Accept exactly the ASCII representation produced by secrets.token_hex(32)."""
+    return isinstance(value, str) and _HEX64.fullmatch(value) is not None
+
+
 def host_attestation_message(public_key: bytes, challenge_nonce: str) -> bytes:
     """Domain-separated canonical bytes the host key must sign.
 
@@ -432,7 +438,7 @@ class Ed25519PinnedHostVerifier:
     Returns exactly True only when the presented public key is byte-identical to a
     pinned 32-byte key whose SHA-256 is a pinned fingerprint, and the 64-byte
     signature verifies over the domain-separated canonical host-attestation
-    payload for this challenge nonce. Any other input, a missing or wrong-version
+    payload for this challenge nonce. Any other input, a missing or incompatible
     crypto backend, or any exception returns False (fail closed).
     """
 
@@ -451,7 +457,7 @@ class Ed25519PinnedHostVerifier:
             return False
         if not isinstance(signature, bytes) or len(signature) != 64:
             return False
-        if not isinstance(challenge_nonce, str) or len(challenge_nonce) < 32:
+        if not _valid_challenge(challenge_nonce):
             return False
         fingerprint = hashlib.sha256(public_key).hexdigest()
         if not any(_digest_eq(fp, fingerprint) for fp in self._fingerprints):
@@ -491,10 +497,9 @@ def verify_host_identity(
     if not isinstance(evidence.signature, bytes) or not evidence.signature:
         raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
     if (
-        not isinstance(evidence.nonce, str)
-        or not isinstance(challenge_nonce, str)
-        or len(challenge_nonce) < 32
-        or not hmac.compare_digest(evidence.nonce.encode(), challenge_nonce.encode())
+        not _valid_challenge(evidence.nonce)
+        or not _valid_challenge(challenge_nonce)
+        or not hmac.compare_digest(evidence.nonce, challenge_nonce)
     ):
         raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
     fingerprint = hashlib.sha256(evidence.public_key).hexdigest()
@@ -548,8 +553,10 @@ def verify_attestation(
         return NOT_RUN, MIN_IDENTITY_LABEL
     if not isinstance(evidence, AttestationEvidence):
         raise AdmissionRefused(ATTESTATION_STALE, "attestation")
-    if not isinstance(evidence.nonce, str) or not hmac.compare_digest(
-        evidence.nonce.encode(), challenge_nonce.encode()
+    if (
+        not _valid_challenge(evidence.nonce)
+        or not _valid_challenge(challenge_nonce)
+        or not hmac.compare_digest(evidence.nonce, challenge_nonce)
     ):
         raise AdmissionRefused(ATTESTATION_STALE, "attestation")
     if normalize_gpu_uuid(evidence.gpu_uuid) != gpu_uuid:
@@ -618,7 +625,14 @@ class LeaseRecord:
             not isinstance(record.lease_id, str)
             or not _LEASE_ID.fullmatch(record.lease_id)
             or not isinstance(record.revoked, bool)
+            or _safe_token(record.owner) == UNKNOWN
+            or _safe_token(record.run_id) == UNKNOWN
+            or record.controller_id != CONTROLLER_ID
+            or not is_pinned_digest(record.model_sha256)
+            or normalize_gpu_uuid(record.gpu_uuid) is None
             or not all(_is_time(t) for t in (record.issued_at, record.expires_at, record.heartbeat_at))
+            or not (record.issued_at <= record.heartbeat_at < record.expires_at)
+            or record.expires_at - record.heartbeat_at > MAX_LEASE_TTL_SECONDS
         ):
             raise ValueError("lease record")
         return record
@@ -629,11 +643,21 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
     data = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(str(tmp), str(path))
+        try:
+            pending = memoryview(data)
+            while pending:
+                written = os.write(fd, pending)
+                if written <= 0:
+                    raise OSError("incomplete metadata write")
+                pending = pending[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(str(tmp), str(path))
+    except BaseException:
+        with suppress(FileNotFoundError):
+            tmp.unlink()
+        raise
 
 
 def _lease_paths(lease_dir: Path, gpu_uuid: str) -> Tuple[Path, Path]:
@@ -649,6 +673,33 @@ def _read_record(path: Path) -> Optional[LeaseRecord]:
     except FileNotFoundError:
         return None
     return LeaseRecord.from_json(json.loads(raw.decode("utf-8")))
+
+
+@contextmanager
+def _metadata_transaction(record_path: Path):
+    """Serialize short record mutations independently of the long-lived GPU lock.
+
+    An operator must be able to revoke while the GPU is held. A single atomic
+    rename cannot by itself protect the read-modify-write from a stale renewal.
+    Never hold this lock across model work or provider callbacks.
+    """
+    if fcntl is None:
+        raise OSError("lease locking unavailable")
+    path = record_path.with_suffix(".mutex")
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+        yield
+    finally:
+        os.close(fd)
 
 
 class HeldLease:
@@ -680,38 +731,49 @@ class HeldLease:
         if (
             current is None
             or not hmac.compare_digest(current.lease_id.encode(), self.record.lease_id.encode())
-            or current.owner != self.record.owner
-            or current.run_id != self.record.run_id
-            or current.gpu_uuid != self.record.gpu_uuid
+            or current != self.record
             or current.revoked
             or not _is_time(now)
+            or now < current.heartbeat_at
             or now >= current.expires_at
             or now - current.heartbeat_at > self._manager.ttl_seconds
         ):
             raise AdmissionRefused(LEASE_EXPIRED, "lease_check")
-        self.record = current
         return current
 
     def heartbeat(self) -> LeaseRecord:
-        current = self.check()
-        now = self._manager.clock()
-        current.heartbeat_at = now
-        current.expires_at = now + self._manager.ttl_seconds
         try:
-            _atomic_write_json(self._record_path, current.to_json())
+            with _metadata_transaction(self._record_path):
+                current = self.check()
+                now = self._manager.clock()
+                if not _is_time(now) or not current.heartbeat_at <= now < current.expires_at:
+                    raise AdmissionRefused(LEASE_EXPIRED, "lease_check")
+                current.heartbeat_at = now
+                current.expires_at = now + self._manager.ttl_seconds
+                _atomic_write_json(self._record_path, current.to_json())
+                self.record = current
+                return current
         except OSError:
             raise AdmissionRefused(LEASE_EXPIRED, "lease_check") from None
-        self.record = current
-        return current
+
+    def publish(self, receipt: Mapping[str, Any], path: Path) -> None:
+        """Check ownership and publish success in one transaction with revocation."""
+        try:
+            with _metadata_transaction(self._record_path):
+                self.check()
+                write_receipt(receipt, path)
+        except OSError:
+            raise AdmissionRefused(LEASE_EXPIRED, "receipt") from None
 
     def release(self) -> None:
         fd, self._fd = self._fd, None
         if fd is None:
             return
         try:
-            current = _read_record(self._record_path)
-            if current is not None and current.lease_id == self.record.lease_id:
-                self._record_path.unlink()
+            with _metadata_transaction(self._record_path):
+                current = _read_record(self._record_path)
+                if current is not None and current.lease_id == self.record.lease_id:
+                    self._record_path.unlink()
         except Exception:
             pass  # a foreign or malformed record is left for the operator; we still unlock.
         finally:
@@ -759,27 +821,30 @@ class LeaseManager:
             os.close(fd)
             raise AdmissionRefused(LEASE_UNAVAILABLE, "lease") from None
         try:
-            now = self.clock()
-            try:
-                existing = _read_record(record_path)
-            except Exception:
-                # Malformed authority record: fail closed until an operator clears it.
-                raise AdmissionRefused(LEASE_UNAVAILABLE, "lease") from None
-            if existing is not None and not existing.revoked and now < existing.expires_at:
-                raise AdmissionRefused(LEASE_UNAVAILABLE, "lease")
-            record = LeaseRecord(
-                lease_id="lease-" + secrets.token_hex(16),
-                owner=owner,
-                gpu_uuid=normalize_gpu_uuid(gpu_uuid) or UNKNOWN,
-                run_id=run_id,
-                controller_id=CONTROLLER_ID,
-                model_sha256=model_sha256,
-                issued_at=now,
-                expires_at=now + self.ttl_seconds,
-                heartbeat_at=now,
-                revoked=False,
-            )
-            _atomic_write_json(record_path, record.to_json())
+            with _metadata_transaction(record_path):
+                now = self.clock()
+                if not _is_time(now):
+                    raise AdmissionRefused(LEASE_UNAVAILABLE, "lease")
+                try:
+                    existing = _read_record(record_path)
+                except Exception:
+                    # Malformed authority record: fail closed until an operator clears it.
+                    raise AdmissionRefused(LEASE_UNAVAILABLE, "lease") from None
+                if existing is not None and not existing.revoked and now < existing.expires_at:
+                    raise AdmissionRefused(LEASE_UNAVAILABLE, "lease")
+                record = LeaseRecord(
+                    lease_id="lease-" + secrets.token_hex(16),
+                    owner=owner,
+                    gpu_uuid=normalize_gpu_uuid(gpu_uuid) or UNKNOWN,
+                    run_id=run_id,
+                    controller_id=CONTROLLER_ID,
+                    model_sha256=model_sha256,
+                    issued_at=now,
+                    expires_at=now + self.ttl_seconds,
+                    heartbeat_at=now,
+                    revoked=False,
+                )
+                _atomic_write_json(record_path, record.to_json())
         except AdmissionRefused:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
@@ -794,14 +859,15 @@ class LeaseManager:
         """Operator revocation: mark the current record revoked (holder sees LEASE_EXPIRED)."""
         _, record_path = _lease_paths(self.lease_dir, gpu_uuid)
         try:
-            current = _read_record(record_path)
+            with _metadata_transaction(record_path):
+                current = _read_record(record_path)
+                if current is None or current.lease_id != lease_id:
+                    return False
+                current.revoked = True
+                _atomic_write_json(record_path, current.to_json())
+                return True
         except Exception:
             return False
-        if current is None or current.lease_id != lease_id:
-            return False
-        current.revoked = True
-        _atomic_write_json(record_path, current.to_json())
-        return True
 
 
 # ---------------------------------------------------------------- 3. model pin
@@ -1080,7 +1146,8 @@ def _clean_facts(facts: Mapping[str, Any]) -> Dict[str, Any]:
     intfact("n_gpu_layers")
     intfact("total_layers")
     intfact("vram_used_bytes")
-    out["vram_cap_bytes"] = VRAM_CAP_BYTES
+    cap = facts.get("vram_cap_bytes")
+    out["vram_cap_bytes"] = cap if _is_int(cap) and 0 < cap <= VRAM_CAP_BYTES else VRAM_CAP_BYTES
     out["vram_measured_at"] = _iso(facts.get("vram_measured_at"))
     return out
 
@@ -1223,7 +1290,10 @@ class BlackwellAdmissionController:
         current_check = "host_identity"
         try:
             # 1. identity -------------------------------------------------
+            facts["vram_cap_bytes"] = self.policy.vram_cap_bytes
             nonce = self.nonce_factory()
+            if not _valid_challenge(nonce):
+                raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
             bundle = request.collect_identity(nonce)
             if not isinstance(bundle, IdentityBundle):
                 raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
@@ -1252,6 +1322,8 @@ class BlackwellAdmissionController:
 
             # 2. lease ----------------------------------------------------
             stage, current_check = "lease", "lease"
+            if self.leases.ttl_seconds > self.policy.lease_ttl_seconds:
+                raise AdmissionRefused(LEASE_UNAVAILABLE, "lease")
             lease = self.leases.acquire(
                 gpu_uuid=gpu.uuid,
                 owner=request.owner,
@@ -1287,6 +1359,8 @@ class BlackwellAdmissionController:
             # 4. load + residency + cap ------------------------------------
             stage, current_check = "load", "gpu_residency"
             load_target = verified.path if verified is not None else None
+            # A large model digest can outlive the lease. Never load after expiry.
+            lease.check()
             handle = request.load_model(load_target, n_gpu_layers=self.policy.model.total_layers)
             loaded = True
             if verified is not None:
@@ -1330,6 +1404,10 @@ class BlackwellAdmissionController:
             checks["lease_before_generation"] = PASS
             current_check = "gpu_residency"
             output = request.generate(handle)
+            if request.unload is not None:
+                # A failed cleanup must prevent successful output and publication.
+                loaded = False
+                request.unload(handle)
 
             # receipt under a re-checked lease ------------------------------
             stage, current_check = "receipt", "lease_before_receipt"
@@ -1344,8 +1422,7 @@ class BlackwellAdmissionController:
                 now=self.clock(),
             )
             if request.receipt_path is not None:
-                lease.check()
-                write_receipt(receipt, request.receipt_path)
+                lease.publish(receipt, request.receipt_path)
             return AdmissionResult(decision=ADMIT, exit_code=EXIT_ADMIT, receipt=receipt, output=output)
         except AdmissionRefused as exc:
             if exc.code == LEASE_EXPIRED and current_check not in ("lease_before_generation", "lease_before_receipt"):
@@ -1356,10 +1433,10 @@ class BlackwellAdmissionController:
             return self._refuse(request, checks, facts, code, stage, current_check)
         finally:
             if loaded and request.unload is not None:
-                try:
+                # Only the already-refused path remains. Preserve the primary
+                # fixed refusal code and always release the lease.
+                with suppress(Exception):
                     request.unload(handle)
-                except Exception:
-                    pass
             if lease is not None:
                 lease.release()
 
@@ -1389,7 +1466,8 @@ class BlackwellAdmissionController:
             try:
                 write_receipt(receipt, request.receipt_path)
             except OSError:
-                pass
+                # Report the failed persistence to the caller without leaking a path.
+                receipt["receipt_write_failed"] = True
         return AdmissionResult(
             decision=REFUSE, exit_code=EXIT_REFUSE, receipt=receipt, output=None, reason_code=receipt["reason_code"]
         )

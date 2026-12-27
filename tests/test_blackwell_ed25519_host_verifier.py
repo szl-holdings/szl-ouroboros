@@ -166,6 +166,38 @@ def test_replayed_nonce_refused(ew):
     refused(ew.run(), ew)
 
 
+@pytest.mark.parametrize("nonce", [None, "a" * 32, "a" * 63, "a" * 65, "F" * 64, "z" * 64, "a" * 63 + "\n"])
+def test_malformed_challenge_stops_before_identity_collection(ew, nonce):
+    calls = []
+    request = ew.request(collect_identity=calls.append)
+    refused(ew.controller(nonce_factory=lambda: nonce).run(request), ew)
+    assert calls == []
+    assert ew.events == []
+
+
+@pytest.mark.parametrize("nonce", ["a" * 32, "a" * 65, "A" * 64, "g" * 64])
+def test_verifier_and_identity_contract_agree_on_nonce_shape(ew, nonce):
+    host = ew.collect_identity(nonce).host
+    policy = ba.parse_policy(ew.policy_raw)
+    verifier = ba.Ed25519PinnedHostVerifier(policy)
+    assert verifier(host.public_key, nonce, host.signature) is False
+    with pytest.raises(ba.AdmissionRefused) as exc:
+        ba.verify_host_identity(policy, host, challenge_nonce=nonce, signature_verifier=verifier)
+    assert exc.value.code == ba.HOST_IDENTITY_UNVERIFIED
+
+
+def test_invalid_echo_refuses_without_exposing_encoding_error(ew):
+    ew.nonce_override = "\ud800"
+    nonce = "b" * 64
+    host = ew.collect_identity(nonce).host
+    policy = ba.parse_policy(ew.policy_raw)
+    with pytest.raises(ba.AdmissionRefused) as exc:
+        ba.verify_host_identity(
+            policy, host, challenge_nonce=nonce, signature_verifier=ba.Ed25519PinnedHostVerifier(policy)
+        )
+    assert exc.value.code == ba.HOST_IDENTITY_UNVERIFIED
+
+
 def test_policy_without_pinned_public_key_refused(ew):
     del ew.policy_raw["host"]["host_key_ed25519_public_keys"]
     refused(ew.run(), ew)

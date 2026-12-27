@@ -25,10 +25,17 @@ CPU, a hosted runner, or an endpoint. Unknown evidence stays `UNKNOWN` / `NOT_RU
 
 ## 1. Trusted host/device identity
 
-- Host: the verifier holds pinned SHA-256 fingerprints of the forever-home host public key. The host
-  proves possession by signing a fresh 64-hex controller nonce; the controller checks the nonce echo,
-  the pinned fingerprint and the signature (verifier returns exactly `True`). A hostname, runner label
-  or env var is never evidence.
+- Host identity requires both `host.host_key_ed25519_public_keys` (raw 32-byte Ed25519 public keys
+  encoded as 64 lowercase hex digits) and the SHA-256 fingerprints of those raw bytes in
+  `host.host_key_sha256_fingerprints`. The controller generates a fresh 64-character lowercase
+  hex challenge and rejects malformed challenges before collection. The host signs the exact
+  bytes returned by `host_attestation_message`, which include the protocol domain, challenge and
+  key fingerprint. The verifier checks the echoed challenge, pinned key and 64-byte signature.
+  A hostname, runner label or environment variable is never evidence.
+- The default verifier identifies itself as `ed25519-pinned-v1` in receipts. An unavailable
+  `cryptography` backend or missing pins cause refusal. Synthetic tests explicitly opt in to
+  injected verifiers, which receipts label `injected-unreviewed`. Such receipts have no live
+  authority. Run the synthetic suite with the dependencies in `requirements-test.txt` and pytest.
 - GPU: UUID (`GPU-…`) + PCI bus ID read from NVML / `nvidia-smi` (`NvidiaSmiProbe`, fixed argv,
   strict parsing) must match the pinned allowlist, and the device name must be an RTX PRO 6000 Blackwell.
 - Attestation (optional): NVIDIA device / CC attestation bound to the same nonce and GPU UUID, fresh
@@ -48,8 +55,17 @@ CPU, a hosted runner, or an endpoint. Unknown evidence stays `UNKNOWN` / `NOT_RU
   a malformed record, or a missing lease directory → `LEASE_UNAVAILABLE`.
 - Short TTL (default 120 s, max 600 s) with heartbeat renewal after load. Expired, revoked, stolen
   (different `lease_id`) or released → `LEASE_EXPIRED`.
-- Ownership is re-checked immediately before generation and immediately before the receipt is
-  written. The lease is released on every exit path, including exceptions.
+- A separate per-GPU metadata lock (<GPU-UUID>.lease.mutex) serializes the short transactions
+  for acquisition, heartbeat, revocation, success publication and cleanup. It waits at most two
+  seconds. A stale heartbeat cannot overwrite a completed revocation. A failed revocation returns
+  false and must be investigated. The long-lived GPU lock remains exclusive and non-blocking.
+- A manager may shorten the policy TTL but cannot extend it. The controller rechecks the complete
+  record after hashing and before load, generation and successful publication. Changes to identity,
+  model, issue time or lease timing outside a controller renewal invalidate the run. The lease is
+  released on every exit path, including exceptions.
+- When an unload callback is supplied it must complete before a success receipt is possible.
+  Failure discards the output. On prior refusal, cleanup preserves the original reason code. An
+  unwritable refusal receipt reports receipt_write_failed=true to the caller without a raw path.
 
 ## 3. Exact model SHA-256 pin
 
@@ -67,7 +83,8 @@ CPU, a hosted runner, or an endpoint. Unknown evidence stays `UNKNOWN` / `NOT_RU
   `-1`, missing, bool or text refuse). The process PID must appear in the NVML compute-process list for
   the pinned GPU UUID with a positive VRAM figure.
 - Per-process VRAM must be ≤ `28 * 1024**3` bytes (30064771072). Exactly 28 GiB passes; 28 GiB + 1
-  byte → `VRAM_CAP_EXCEEDED`. Policy may tighten the cap, never raise it.
+  byte → `VRAM_CAP_EXCEEDED`. Policy may tighten the cap, never raise it. The receipt records the
+  effective policy cap.
 - Measurement must be fresh (`max_measurement_age_seconds`, default 30 s). Missing, stale, future or
   non-numeric → `GPU_RESIDENCY_UNPROVEN`. Measured VRAM, GPU UUID and timestamp go into the receipt.
 
@@ -96,9 +113,9 @@ PCI ID, integers, ISO timestamps, fixed labels): no secrets, no filesystem paths
 1. **No real pins.** forever-home host-key fingerprint, GPU UUID, PCI bus ID, model manifest digest
    and layer count must be captured on the host by an operator and reviewed. The reviewed weights pin
    in `run_open_frontier_review.py` (`MODEL_SHA256` / `MODEL_SIZE`) is the candidate weights pin.
-2. **No production signature verifier.** The contract takes an injected verifier (stdlib has no
-   Ed25519). A real one (for example `ssh-keygen -Y verify` against the pinned key) must be added and
-   reviewed.
+2. **Verifier awaiting operational review.** Validate the pinned Ed25519 verifier against the
+   approved host signing service and its public key encoding. Independently review the runtime
+   dependency and signer configuration. All current tests use synthetic keys.
 3. **No live wiring.** The reviewer and workflow do not call this contract. Wiring must keep the
    hold until all gates below are met.
 4. **Lease authority is host-local.** The flock lives on forever-home; every GPU consumer there
