@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -401,6 +402,14 @@ def test_pci_bus_id_normalization_accepts_short_domain(world):
     assert world.run().decision == ba.ADMIT
 
 
+def test_two_allowed_devices_do_not_allow_a_crossed_pair(world):
+    other_pci = "00000000:42:00.0"
+    world.policy_raw["gpus"].append({"uuid": OTHER_UUID, "pci_bus_id": other_pci})
+    world.gpu = replace(world.gpu, pci_bus_id=other_pci)
+    assert_refused(world.run(), "HOST_IDENTITY_UNVERIFIED", world)
+    assert not world.events
+
+
 @pytest.mark.parametrize(
     "env",
     [
@@ -461,7 +470,59 @@ def test_attestation_from_the_future_refused(world):
     assert_refused(world.run(collect_identity=future), "ATTESTATION_STALE", world)
 
 
+def test_attestation_must_match_the_selected_gpu(world):
+    world.attestation_mode = "fresh"
+
+    def other_device(nonce):
+        bundle = world.collect_identity(nonce)
+        return replace(bundle, attestation=replace(bundle.attestation, gpu_uuid=OTHER_UUID))
+
+    assert_refused(world.run(collect_identity=other_device), "ATTESTATION_STALE", world)
+    assert not world.events
+
+
+@pytest.mark.parametrize("age,allowed", [(300, True), (301, False), (-2, True), (-3, False)])
+def test_attestation_age_and_skew_boundaries(world, age, allowed):
+    world.attestation_mode = "fresh"
+
+    def at_boundary(nonce):
+        bundle = world.collect_identity(nonce)
+        return replace(bundle, attestation=replace(bundle.attestation, issued_at=T0 - age))
+
+    result = world.run(collect_identity=at_boundary)
+    if allowed:
+        assert result.decision == ba.ADMIT
+        assert result.receipt["facts"]["attestation"] == ba.VERIFIED
+    else:
+        assert_refused(result, "ATTESTATION_STALE", world)
+
+
+@pytest.mark.parametrize("stage,code", [("attestation", "ATTESTATION_STALE"),
+                                         ("residency", "GPU_RESIDENCY_UNPROVEN")])
+def test_nonfinite_clock_cannot_prove_freshness(world, stage, code):
+    world.attestation_mode = "fresh"
+    controller = world.controller()
+    # Simulate one invalid controller reading. The lease clock remains valid.
+    readings = iter([float("nan")] if stage == "attestation" else [T0, float("nan")])
+    controller.clock = lambda: next(readings, T0)
+    assert_refused(controller.run(world.request()), code, world)
+    assert not world.generated
+
+
 # ------------------------------------------------------------------ policy
+@pytest.mark.parametrize("field,code", [
+    ("lease_ttl_seconds", "LEASE_UNAVAILABLE"),
+    ("max_measurement_age_seconds", "GPU_RESIDENCY_UNPROVEN"),
+    ("max_attestation_age_seconds", "ATTESTATION_STALE"),
+    ("vram_cap_bytes", "VRAM_CAP_EXCEEDED"),
+])
+@pytest.mark.parametrize("value", [True, 1.0, "1"])
+def test_policy_bounds_require_integers(world, field, code, value):
+    with pytest.raises(ba.AdmissionRefused) as exc:
+        ba.parse_policy({**world.policy_raw, field: value})
+    assert exc.value.code == code
+
+
 @pytest.mark.parametrize(
     "mutate, code",
     [
@@ -793,6 +854,29 @@ def test_stale_vram_measurement_refused(world):
     world.measured_offset = 31
     r = assert_refused(world.run(), "GPU_RESIDENCY_UNPROVEN", world)
     assert r["facts"]["vram_used_bytes"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("age,allowed", [(30, True), (31, False), (-2, True), (-3, False)])
+def test_residency_age_and_skew_boundaries(world, age, allowed):
+    world.measured_offset = age
+    result = world.run()
+    if allowed:
+        assert result.decision == ba.ADMIT
+    else:
+        assert_refused(result, "GPU_RESIDENCY_UNPROVEN", world)
+
+
+@pytest.mark.parametrize("pid", [True, 1.0])
+@pytest.mark.parametrize("field", ["evidence", "process"])
+def test_residency_requires_integer_pids_even_when_numerically_equal(world, pid, field):
+    def collect(handle):
+        evidence = world.collect_residency(handle)
+        proc = replace(evidence.processes[0], pid=pid if field == "process" else 1)
+        return replace(evidence, pid=pid if field == "evidence" else 1, processes=(proc,))
+
+    result = world.run(expected_pid=1, collect_residency=collect)
+    assert_refused(result, "GPU_RESIDENCY_UNPROVEN", world)
+    assert not world.generated
 
 
 @pytest.mark.parametrize(
