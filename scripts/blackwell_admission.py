@@ -467,7 +467,7 @@ def verify_attestation(
         raise AdmissionRefused(ATTESTATION_STALE, "attestation")
     if normalize_gpu_uuid(evidence.gpu_uuid) != gpu_uuid:
         raise AdmissionRefused(ATTESTATION_STALE, "attestation")
-    if not _is_time(evidence.issued_at):
+    if not _is_time(now) or not _is_time(evidence.issued_at):
         raise AdmissionRefused(ATTESTATION_STALE, "attestation")
     age = now - float(evidence.issued_at)
     if age < -CLOCK_SKEW_SECONDS or age > policy.max_attestation_age_seconds:
@@ -915,9 +915,9 @@ def verify_residency(
         raise AdmissionRefused(code, "gpu_residency")
     if normalize_gpu_uuid(evidence.gpu_uuid) != pinned_gpu_uuid:
         raise AdmissionRefused(code, "gpu_residency")
-    if not _is_int(expected_pid) or expected_pid <= 0 or evidence.pid != expected_pid:
+    if not _is_int(expected_pid) or expected_pid <= 0 or not _is_int(evidence.pid) or evidence.pid != expected_pid:
         raise AdmissionRefused(code, "gpu_residency")
-    if not _is_time(evidence.measured_at):
+    if not _is_time(now) or not _is_time(evidence.measured_at):
         raise AdmissionRefused(code, "gpu_residency")
     age = now - float(evidence.measured_at)
     if age < -CLOCK_SKEW_SECONDS or age > policy.max_measurement_age_seconds:
@@ -926,7 +926,7 @@ def verify_residency(
         raise AdmissionRefused(code, "gpu_residency")
     used: Optional[int] = None
     for proc in evidence.processes:
-        if not isinstance(proc, ComputeProcess):
+        if not isinstance(proc, ComputeProcess) or not _is_int(proc.pid) or proc.pid <= 0:
             raise AdmissionRefused(code, "gpu_residency")
         if proc.pid == expected_pid and normalize_gpu_uuid(proc.gpu_uuid) == pinned_gpu_uuid:
             if not _is_int(proc.used_memory_bytes) or proc.used_memory_bytes <= 0:
