@@ -7,7 +7,8 @@ This is NOT a trained model. There are NO weights (.safetensors/.bin/.pt/.gguf).
 It is a pure-Python, stdlib-only governance kernel that reconstructs the a11oy
 agent-loop trace and its LOOP-TAX decomposition from a run's provider-attempt
 windows. `get_kernel`-discoverable purely so the family loads the same way; it
-uses no tensors and does no arithmetic beyond sums, max, and subtraction.
+uses no tensors. Prefix accounting also derives ratios and an expected
+token count under independent draft acceptance.
 
 WHAT IS MEASURED vs DERIVED (mirrors backbone.ts LOOP_TIMING_BASIS, verbatim
 carried on every trace):
@@ -430,9 +431,23 @@ def expected_tokens_per_step(alpha_acc: float, draft_length: int) -> float:
         raise ValueError("alpha_acc must be a finite number in [0, 1]")
     if isinstance(draft_length, bool) or not isinstance(draft_length, int) or draft_length < 0:
         raise ValueError("draft_length must be a nonnegative int")
+    if draft_length == 0 or alpha == 0.0:
+        return 1.0
+    n = draft_length + 1
     if alpha == 1.0:
-        return float(draft_length + 1)
-    return (1.0 - alpha ** (draft_length + 1)) / (1.0 - alpha)
+        try:
+            return float(n)
+        except OverflowError as exc:
+            raise ValueError("expected tokens per step must be finite") from exc
+    gap = 1.0 - alpha
+    # For binary64 alpha < 1, gap >= 2**-53. Beyond this point the
+    # omitted power is below exp(-128), even for the largest such alpha.
+    if n >= 2**60:
+        return 1.0 / gap
+    if alpha <= 0.5:
+        return (1.0 - alpha**n) / gap
+    # Only the numerator needs compensation near perfect acceptance.
+    return -math.expm1(n * math.log1p(-gap)) / gap
 
 
 def prefix_spec_accounting(
