@@ -33,6 +33,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -77,6 +78,45 @@ class PublishError(RuntimeError):
 def canonical_json(value: Any) -> bytes:
     return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False,
                        allow_nan=False) + "\n").encode("utf-8")
+
+
+def strict_json_object(raw: bytes, label: str) -> dict:
+    """Parse metadata/bindings without ambiguous or non-finite JSON values."""
+    def decoded_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate decoded key")
+            result[key] = value
+        return result
+
+    def reject_constant(_):
+        raise ValueError("non-finite constant")
+
+    def finite_float(value):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError("non-finite number")
+        return parsed
+
+    try:
+        if not isinstance(raw, bytes) or len(raw) > MAX_FILE_BYTES:
+            raise ValueError("invalid JSON size")
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=decoded_pairs,
+                         parse_constant=reject_constant, parse_float=finite_float)
+        if type(doc) is not dict:
+            raise ValueError("expected object")
+        # Also checks for invalid Unicode scalar values / serialization errors.
+        canonical_json(doc)
+        return doc
+    except (UnicodeError, ValueError, TypeError, OverflowError, RecursionError):
+        raise PublishError(f"{label}: invalid strict JSON object") from None
+
+
+def same_json_object(left: bytes, right: bytes, label: str) -> bool:
+    # Canonical bytes distinguish bool from ints (Python dict equality does not).
+    return canonical_json(strict_json_object(left, label)) == canonical_json(
+        strict_json_object(right, label))
 
 
 def sha256_hex(data: bytes) -> str:
@@ -435,6 +475,51 @@ def content_key(payload: dict[str, bytes]) -> str:
     return sha256_hex(canonical_json(rows))
 
 
+def release_comparison_key(cfg: KernelConfig, commit: str,
+                           payload: dict[str, bytes]) -> str:
+    """Separate release drift key; preserve legacy published content_key.
+
+    Ignore only the documented commit-bound top-level variant "id"; retain all
+    other metadata, including backend, version, dependencies and file digests.
+    Binding is validated separately against the exact historical source.
+    """
+    if not SHA40.fullmatch(commit):
+        raise PublishError("release comparison requires an exact source commit")
+    variant_paths = {f"build/{variant}/metadata.json": variant for variant in VARIANTS}
+    if any(path not in payload for path in variant_paths):
+        raise PublishError("release comparison missing variant metadata")
+    rows = {}
+    for path, raw in sorted(payload.items()):
+        if path == BINDING_PATH:
+            continue
+        if path in variant_paths:
+            variant = variant_paths[path]
+            doc = strict_json_object(raw, path)
+            expected_id = f"_{cfg.python_name}_{variant.split('-', 1)[1]}_{commit[:12]}"
+            if doc.get("id") != expected_id:
+                raise PublishError(f"{path}: invalid commit-bound variant id")
+            del doc["id"]
+            raw = canonical_json(doc)
+        rows[path] = sha256_hex(raw)
+    return sha256_hex(canonical_json(rows))
+
+
+def release_config_at(repo_root: Path, commit: str, repo_id: str) -> KernelConfig:
+    doc = strict_json_object(read_blob(repo_root, commit, CONFIG_PATH), CONFIG_PATH)
+    entries = doc.get("kernels")
+    if doc.get("schema") != CONFIG_SCHEMA or not isinstance(entries, list) or not entries:
+        raise PublishError("invalid historical kernel configuration")
+    if any(type(entry) is not dict for entry in entries):
+        raise PublishError("invalid historical kernel configuration entry")
+    configs = [parse_kernel(entry, i) for i, entry in enumerate(entries)]
+    if len({entry.repo_id for entry in configs}) != len(configs):
+        raise PublishError("duplicate historical kernel repo_id")
+    matches = [entry for entry in configs if entry.repo_id == repo_id]
+    if len(matches) != 1:
+        raise PublishError("kernel missing from historical source configuration")
+    return matches[0]
+
+
 def build_payload(cfg: KernelConfig, repo_root: Path, commit: str) -> dict[str, bytes]:
     """The exact managed Hub tree for ``cfg`` at GitHub ``commit`` (deterministic)."""
     if not SHA40.fullmatch(commit):
@@ -751,18 +836,18 @@ def compare_variant(served_root: Path, variant: str, payload: dict[str, bytes]) 
     for rel, data in expected.items():
         got = served[rel]
         if rel == "metadata.json":
-            if json.loads(got) != json.loads(data):
+            if not same_json_object(got, data, f"{variant}/metadata.json"):
                 raise PublishError(f"{variant}: served metadata.json differs from the expected build")
         elif got.replace(b"\r\n", b"\n") != data:
             raise PublishError(f"{variant}: served bytes differ from GitHub source (normalised): {rel}")
 
 
 def kernels_digest_check(variant_root: Path) -> str:
-    """Cross-check the digest with the kernels library's own hasher, when exposed."""
+    """Require the pinned kernels library's digest validator to succeed."""
     try:
         from kernels._rust import Digest, Metadata  # type: ignore[attr-defined]
-    except Exception:  # pragma: no cover - private module moved
-        return "SKIPPED (kernels._rust not importable)"
+    except Exception:  # private module moved; release verification cannot be skipped
+        raise PublishError("kernels digest validator unavailable") from None
     try:
         metadata = Metadata.read_from_file(variant_root / "metadata.json")
     except Exception as exc:
@@ -770,7 +855,8 @@ def kernels_digest_check(variant_root: Path) -> str:
     if metadata.digest is None:
         raise PublishError(f"{variant_root.name}: metadata.json has no digest")
     try:
-        metadata.digest.validate(Digest.hash_variant(metadata.digest.algorithm, variant_root))
+        if metadata.digest.validate(Digest.hash_variant(metadata.digest.algorithm, variant_root)) is False:
+            raise PublishError("kernels digest validation returned false")
     except Exception as exc:
         raise PublishError(f"{variant_root.name}: kernels digest validation failed: {exc}") from None
     return "PASS"
@@ -870,8 +956,18 @@ def verify_release_drift(cfg: KernelConfig, repo_root: Path, source: str, releas
         relationship = "RELEASE_NEWER_THAN_SERVED_SOURCE"
     else:
         raise PublishError("RELEASE_SOURCE_DIVERGED: release and served source are not ancestor-related")
+    source_cfg = release_config_at(repo_root, source, cfg.repo_id)
+    recorded = build_payload(source_cfg, repo_root, source)
+    if (set(recorded) != set(payload)
+            or release_comparison_key(source_cfg, source, recorded)
+            != release_comparison_key(source_cfg, source, payload)
+            or not same_json_object(recorded[BINDING_PATH], payload[BINDING_PATH], BINDING_PATH)):
+        raise PublishError("SOURCE_AHEAD: served payload differs from exact historical source configuration")
     if relationship != "RELEASE_OLDER_THAN_SERVED_SOURCE":
-        if content_key(build_payload(cfg, repo_root, release_sha)) != content_key(payload):
+        release_cfg = release_config_at(repo_root, release_sha, cfg.repo_id)
+        if (release_comparison_key(release_cfg, release_sha,
+                                   build_payload(release_cfg, repo_root, release_sha))
+                != release_comparison_key(source_cfg, source, payload)):
             raise PublishError(f"SOURCE_AHEAD: release {release_sha[:12]} changes the kernel but {branch} serves "
                                f"{source[:12]}; dispatch hf-kernel-publish to publish it")
     return {"release_checked": release_sha, "release_relationship": relationship}
@@ -895,7 +991,7 @@ def verify_hub(cfg: KernelConfig, repo_root: Path, source: str, ref: str, defaul
                               "kernels_version": kernels.__version__}
     if source == "auto":
         binding_path = api.hf_hub_download(cfg.repo_id, BINDING_PATH, repo_type="kernel", revision=hub_commit)
-        binding = json.loads(Path(binding_path).read_bytes())
+        binding = strict_json_object(Path(binding_path).read_bytes(), BINDING_PATH)
         source = binding.get("source_commit", "")
         if binding.get("schema") != BINDING_SCHEMA or not SHA40.fullmatch(source):
             raise PublishError(f"{branch}: {BINDING_PATH} missing or invalid; this ref was not published by "
@@ -946,7 +1042,7 @@ def verify_hub(cfg: KernelConfig, repo_root: Path, source: str, ref: str, defaul
         if got is None:
             raise PublishError(f"{branch}: managed file missing on the Hub: {path}")
         if path == BINDING_PATH:
-            if json.loads(got) != json.loads(payload[path]):
+            if not same_json_object(got, payload[path], BINDING_PATH):
                 raise PublishError(f"{branch}: {BINDING_PATH} differs from the expected binding")
         elif got.replace(b"\r\n", b"\n") != payload[path]:
             raise PublishError(f"{branch}: {path} differs from GitHub source")

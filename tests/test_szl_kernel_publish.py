@@ -298,6 +298,114 @@ class ReleaseAncestryTests(Fixture):
             kp.verify_release_drift(self.cfg(), self.src, self.commit, self.commit, wrong, "v1")
 
 
+class ReleaseMetadataTests(Fixture):
+    def test_strict_metadata_rejects_duplicate_escaped_nonfinite_and_nonobject(self):
+        for raw in (b'{"id":"x","id":"y"}', b'{"id":1,"\\u0069d":2}',
+                    b'{"value":NaN}', b'{"value":Infinity}', b'{"value":1e999}',
+                    b'{"value":-1e999}', b'[]', b'{"value":"\\ud800"}', b'\xff'):
+            with self.subTest(raw=raw):
+                with self.assertRaises(kp.PublishError):
+                    kp.strict_json_object(raw, "fixture")
+
+    def test_semantic_json_typed_comparison_and_formatting(self):
+        self.assertTrue(kp.same_json_object(b'{"version": 1, "name":"x"}',
+                                             b'{"name":"x","version":1}', "fixture"))
+        self.assertFalse(kp.same_json_object(b'{"version":true}', b'{"version":1}', "fixture"))
+        self.assertFalse(kp.same_json_object(b'{"version":1.0}', b'{"version":1}', "fixture"))
+
+    def test_compare_variant_rejects_duplicate_metadata(self):
+        payload = kp.build_payload(self.cfg(), self.src, self.commit)
+        root = self.tmp / "dist"
+        kp.write_dist(payload, root)
+        variant = root / "build" / "torch-cpu"
+        metadata = variant / "metadata.json"
+        raw = metadata.read_bytes()
+        metadata.write_bytes(raw.replace(b'{', b'{"name":"incorrect",', 1))
+        with self.assertRaises(kp.PublishError):
+            kp.compare_variant(variant, "torch-cpu", payload)
+
+    def test_release_key_ignores_only_exact_commit_bound_id(self):
+        cfg = self.cfg()
+        old_payload = kp.build_payload(cfg, self.src, self.commit)
+        old_key = kp.release_comparison_key(cfg, self.commit, old_payload)
+        self.write({"README.md": b"unmanaged docs"})
+        newer = self.commit_all("unmanaged")
+        new_payload = kp.build_payload(cfg, self.src, newer)
+        self.assertEqual(old_key, kp.release_comparison_key(cfg, newer, new_payload))
+        path = "build/torch-cpu/metadata.json"
+        for key, value in (("backend", {"type":"other"}), ("version", 2),
+                           ("python-depends", ["synthetic-dependency"]),
+                           ("kernel-depends", ["synthetic-dependency"]),
+                           ("digest", {"algorithm":"sha256","files":{}})):
+            with self.subTest(key=key):
+                modified = dict(old_payload)
+                doc = json.loads(modified[path])
+                doc[key] = value
+                modified[path] = kp.canonical_json(doc)
+                self.assertNotEqual(old_key, kp.release_comparison_key(cfg, self.commit, modified))
+        modified = dict(old_payload)
+        doc = json.loads(modified[path])
+        doc["id"] = "_szl_demo_cpu_" + "0"*12
+        modified[path] = kp.canonical_json(doc)
+        with self.assertRaisesRegex(kp.PublishError, "commit-bound variant id"):
+            kp.release_comparison_key(cfg, self.commit, modified)
+
+    def test_release_drift_detects_historical_dependency_only_change(self):
+        old_cfg = self.cfg()
+        payload = kp.build_payload(old_cfg, self.src, self.commit)
+        self.write({kp.CONFIG_PATH: json.dumps(config(python_depends=["synthetic-dependency"])).encode()})
+        release = self.commit_all("metadata-only release")
+        release_cfg = self.cfg()
+        rebuilt = kp.build_payload(release_cfg, self.src, release)
+        # Legacy content_key deliberately omits generated top-level metadata:
+        # this is the negative control demonstrating the former blind spot.
+        self.assertEqual(kp.content_key(payload), kp.content_key(rebuilt))
+        with self.assertRaisesRegex(kp.PublishError, "SOURCE_AHEAD"):
+            kp.verify_release_drift(release_cfg, self.src, self.commit, release, payload, "v1")
+
+    def test_wrong_commit_binding_and_metadata_fail_same_release(self):
+        cfg = self.cfg()
+        payload = kp.build_payload(cfg, self.src, self.commit)
+        for path, key, value in ((kp.BINDING_PATH, "source_commit", "f"*40),
+                                 ("build/torch-universal/metadata.json", "backend", {"type":"other"})):
+            modified = dict(payload)
+            doc = json.loads(modified[path])
+            doc[key] = value
+            modified[path] = kp.canonical_json(doc)
+            with self.assertRaisesRegex(kp.PublishError, "SOURCE_AHEAD"):
+                kp.verify_release_drift(cfg, self.src, self.commit, self.commit, modified, "v1")
+
+    def test_missing_digest_validator_does_not_pass(self):
+        from unittest.mock import patch
+        with patch.dict(sys.modules, {"kernels":None, "kernels._rust":None}):
+            with self.assertRaisesRegex(kp.PublishError, "validator unavailable"):
+                kp.kernels_digest_check(self.tmp)
+
+    def test_digest_validator_false_or_no_digest_rejected(self):
+        import types
+        from unittest.mock import patch
+        class Digest:
+            @staticmethod
+            def hash_variant(*args):
+                return "synthetic"
+        class Metadata:
+            @staticmethod
+            def read_from_file(*args):
+                return types.SimpleNamespace(digest=types.SimpleNamespace(
+                    algorithm="sha256", validate=lambda *a: False))
+        rust = types.ModuleType("kernels._rust")
+        rust.Digest, rust.Metadata = Digest, Metadata
+        with patch.dict(sys.modules, {"kernels":types.ModuleType("kernels"), "kernels._rust":rust}):
+            with self.assertRaises(kp.PublishError):
+                kp.kernels_digest_check(self.tmp)
+            rust.Metadata.read_from_file = staticmethod(lambda *a: types.SimpleNamespace(digest=None))
+            with self.assertRaises(kp.PublishError):
+                kp.kernels_digest_check(self.tmp)
+            rust.Metadata.read_from_file = staticmethod(lambda *a: types.SimpleNamespace(
+                digest=types.SimpleNamespace(algorithm="sha256", validate=lambda *a: None)))
+            self.assertEqual(kp.kernels_digest_check(self.tmp), "PASS")
+
+
 class PublishTests(Fixture):
     def setUp(self):
         super().setUp()
