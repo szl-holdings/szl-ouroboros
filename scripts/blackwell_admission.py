@@ -35,7 +35,7 @@ needs real forever-home pins, independent review and Stephen's explicit
 approval (docs/BLACKWELL_ADMISSION_CONTRACT.md).
 
 Security checks never rely on assert (safe under python -O).
-Standard library only; POSIX (fcntl) is required for the lease.
+The default host verifier requires cryptography. The lease requires POSIX fcntl.
 """
 from __future__ import annotations
 
@@ -255,6 +255,9 @@ class AdmissionPolicy:
     max_measurement_age_seconds: int = DEFAULT_MAX_MEASUREMENT_AGE_SECONDS
     max_attestation_age_seconds: int = DEFAULT_MAX_ATTESTATION_AGE_SECONDS
     vram_cap_bytes: int = VRAM_CAP_BYTES
+    # Raw 32-byte Ed25519 host public keys pinned by reviewed policy (hex-decoded).
+    # Empty means the built-in Ed25519 verifier refuses. Never populated by this patch.
+    host_key_ed25519_public_keys: Tuple[bytes, ...] = ()
 
 
 def _bounded_int(raw: Mapping[str, Any], key: str, default: int, upper: int, code: str) -> int:
@@ -310,7 +313,20 @@ def parse_policy(raw: Any) -> AdmissionPolicy:
         # Policy may tighten the cap, never raise it above 28 GiB.
         raise AdmissionRefused(VRAM_CAP_EXCEEDED, "policy")
 
+    pinned_keys: List[bytes] = []
+    raw_keys = host.get("host_key_ed25519_public_keys", []) if isinstance(host, Mapping) else None
+    if not isinstance(raw_keys, list):
+        raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "policy")
+    for item in raw_keys:
+        if not isinstance(item, str) or _HEX64.fullmatch(item) is None:
+            raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "policy")
+        key_bytes = bytes.fromhex(item)
+        if len(key_bytes) != 32 or hashlib.sha256(key_bytes).hexdigest() not in fps:
+            raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "policy")
+        pinned_keys.append(key_bytes)
+
     return AdmissionPolicy(
+        host_key_ed25519_public_keys=tuple(pinned_keys),
         host_key_fingerprints=tuple(fps),
         gpus=tuple(gpus),
         model=ModelPin(
@@ -387,6 +403,83 @@ class IdentityBundle:
     attestation: Optional[AttestationEvidence] = None
 
 
+HOST_VERIFIER_ID = "ed25519-pinned-v1"
+HOST_VERIFIER_INJECTED = "injected-unreviewed"
+HOST_VERIFIER_NONE = "none"
+HOST_ATTESTATION_DOMAIN = b"SZL-OUROBOROS-BLACKWELL-HOST-ATTESTATION-V1\x00"
+HOST_ATTESTATION_CONTEXT = "SZL-OUROBOROS-BLACKWELL-HOST-ATTESTATION-V1"
+_USE_PINNED_ED25519 = object()
+
+
+def _valid_challenge(value: Any) -> bool:
+    """Accept exactly the ASCII representation produced by secrets.token_hex(32)."""
+    return isinstance(value, str) and _HEX64.fullmatch(value) is not None
+
+
+def host_attestation_message(public_key: bytes, challenge_nonce: str) -> bytes:
+    """Domain-separated canonical bytes the host key must sign.
+
+    DOMAIN || canonical JSON {challenge_nonce, context, host_public_key_sha256}.
+    The domain differs from every SZL receipt/admission signing domain, and the
+    key fingerprint is bound so a signature cannot be replayed for another key.
+    """
+    payload = {
+        "challenge_nonce": challenge_nonce,
+        "context": HOST_ATTESTATION_CONTEXT,
+        "host_public_key_sha256": hashlib.sha256(public_key).hexdigest(),
+    }
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    return HOST_ATTESTATION_DOMAIN + body
+
+
+class Ed25519PinnedHostVerifier:
+    """Real Ed25519 host-key verifier bound to the 32-byte keys pinned in policy.
+
+    Returns exactly True only when the presented public key is byte-identical to a
+    pinned 32-byte key whose SHA-256 is a pinned fingerprint, and the 64-byte
+    signature verifies over the domain-separated canonical host-attestation
+    payload for this challenge nonce. Any other input, a missing or incompatible
+    crypto backend, or any exception returns False (fail closed).
+    """
+
+    verifier_id = HOST_VERIFIER_ID
+
+    def __init__(self, policy: "AdmissionPolicy") -> None:
+        self._keys: Tuple[bytes, ...] = tuple(
+            k for k in getattr(policy, "host_key_ed25519_public_keys", ()) if isinstance(k, bytes) and len(k) == 32
+        )
+        self._fingerprints: Tuple[str, ...] = tuple(getattr(policy, "host_key_fingerprints", ()) or ())
+
+    def __call__(self, public_key: Any, challenge_nonce: Any, signature: Any) -> bool:
+        if not self._keys:
+            return False
+        if not isinstance(public_key, bytes) or len(public_key) != 32:
+            return False
+        if not isinstance(signature, bytes) or len(signature) != 64:
+            return False
+        if not _valid_challenge(challenge_nonce):
+            return False
+        fingerprint = hashlib.sha256(public_key).hexdigest()
+        if not any(_digest_eq(fp, fingerprint) for fp in self._fingerprints):
+            return False
+        if not any(hmac.compare_digest(k, public_key) for k in self._keys):
+            return False
+        try:
+            from cryptography.exceptions import InvalidSignature
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        except Exception:
+            return False
+        try:
+            Ed25519PublicKey.from_public_bytes(public_key).verify(
+                signature, host_attestation_message(public_key, challenge_nonce)
+            )
+        except InvalidSignature:
+            return False
+        except Exception:
+            return False
+        return True
+
+
 def verify_host_identity(
     policy: AdmissionPolicy,
     evidence: Any,
@@ -404,10 +497,9 @@ def verify_host_identity(
     if not isinstance(evidence.signature, bytes) or not evidence.signature:
         raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
     if (
-        not isinstance(evidence.nonce, str)
-        or not isinstance(challenge_nonce, str)
-        or len(challenge_nonce) < 32
-        or not hmac.compare_digest(evidence.nonce.encode(), challenge_nonce.encode())
+        not _valid_challenge(evidence.nonce)
+        or not _valid_challenge(challenge_nonce)
+        or not hmac.compare_digest(evidence.nonce, challenge_nonce)
     ):
         raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
     fingerprint = hashlib.sha256(evidence.public_key).hexdigest()
@@ -461,8 +553,10 @@ def verify_attestation(
         return NOT_RUN, MIN_IDENTITY_LABEL
     if not isinstance(evidence, AttestationEvidence):
         raise AdmissionRefused(ATTESTATION_STALE, "attestation")
-    if not isinstance(evidence.nonce, str) or not hmac.compare_digest(
-        evidence.nonce.encode(), challenge_nonce.encode()
+    if (
+        not _valid_challenge(evidence.nonce)
+        or not _valid_challenge(challenge_nonce)
+        or not hmac.compare_digest(evidence.nonce, challenge_nonce)
     ):
         raise AdmissionRefused(ATTESTATION_STALE, "attestation")
     if normalize_gpu_uuid(evidence.gpu_uuid) != gpu_uuid:
@@ -1043,6 +1137,10 @@ def _clean_facts(facts: Mapping[str, Any]) -> Dict[str, Any]:
     hexfact("manifest_sha256")
     intfact("model_size_bytes")
     out["model_label"] = _safe_token(facts.get("model_label"))
+    verifier_id = facts.get("host_verifier_id")
+    out["host_verifier_id"] = (
+        verifier_id if verifier_id in (HOST_VERIFIER_ID, HOST_VERIFIER_INJECTED, HOST_VERIFIER_NONE) else UNKNOWN
+    )
     lane = facts.get("model_lane")
     out["model_lane"] = lane if lane in ("local_gguf", "endpoint") else UNKNOWN
     intfact("n_gpu_layers")
@@ -1150,7 +1248,8 @@ class BlackwellAdmissionController:
         policy: AdmissionPolicy,
         *,
         lease_manager: LeaseManager,
-        host_signature_verifier: Optional[SignatureVerifier],
+        host_signature_verifier: Any = _USE_PINNED_ED25519,
+        allow_unreviewed_host_verifier: bool = False,
         attestation_verifier: Optional[AttestationVerifier] = None,
         clock: Callable[[], float] = time.time,
         nonce_factory: Callable[[], str] = lambda: secrets.token_hex(32),
@@ -1159,14 +1258,31 @@ class BlackwellAdmissionController:
             raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "policy")
         self.policy = policy
         self.leases = lease_manager
-        self.host_signature_verifier = host_signature_verifier
+        if host_signature_verifier is _USE_PINNED_ED25519:
+            self.host_signature_verifier: Any = Ed25519PinnedHostVerifier(policy)
+            self.host_verifier_id = HOST_VERIFIER_ID
+        elif host_signature_verifier is None:
+            self.host_signature_verifier = None
+            self.host_verifier_id = HOST_VERIFIER_NONE
+        else:
+            # A caller-injected verifier is unreviewed code standing in for the pinned
+            # Ed25519 check. Default/live construction refuses it; only an explicit
+            # boolean True opt-in (synthetic tests) is accepted, and receipts label it.
+            if allow_unreviewed_host_verifier is not True:
+                raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
+            self.host_signature_verifier = host_signature_verifier
+            self.host_verifier_id = HOST_VERIFIER_INJECTED
         self.attestation_verifier = attestation_verifier
         self.clock = clock
         self.nonce_factory = nonce_factory
 
     def run(self, request: RunRequest) -> AdmissionResult:
         checks: Dict[str, str] = {name: NOT_RUN for name in CHECK_ORDER}
-        facts: Dict[str, Any] = {"model_label": self.policy.model.label, "attestation": UNKNOWN}
+        facts: Dict[str, Any] = {
+            "model_label": self.policy.model.label,
+            "attestation": UNKNOWN,
+            "host_verifier_id": self.host_verifier_id,
+        }
         lease: Optional[HeldLease] = None
         handle: Any = None
         loaded = False
@@ -1176,6 +1292,8 @@ class BlackwellAdmissionController:
             # 1. identity -------------------------------------------------
             facts["vram_cap_bytes"] = self.policy.vram_cap_bytes
             nonce = self.nonce_factory()
+            if not _valid_challenge(nonce):
+                raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
             bundle = request.collect_identity(nonce)
             if not isinstance(bundle, IdentityBundle):
                 raise AdmissionRefused(HOST_IDENTITY_UNVERIFIED, "host_identity")
