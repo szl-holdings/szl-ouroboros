@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Opt-in offline binder for synthetic typed-retrieval review evidence.
+
+This is not a reviewer, receipt signer, provenance oracle or production workflow.
+It emits a separate owner-review adjunct, never modifies an existing packet and
+never treats a synthetic fixture as evidence for a candidate recommendation.
+Expected digests must be supplied from independently retained references;
+matching bytes alone does not establish authorization or provenance.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from typing import Any
+
+from scripts.prepare_codex_frontier_review import (
+    EXPECTED_PUBLIC_SOURCE_COUNT,
+    MAX_CANDIDATE_BYTES,
+    MAX_STATE_BYTES,
+    PacketError,
+    SnapshotError,
+    build_input,
+    canonical_bytes,
+)
+
+_HEX40 = re.compile(r"^[0-9a-f]{40}$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_MAX_REVIEW_BYTES = 1024 * 1024
+_MAX_CASES = 64
+_FILE_KEYS = {"input", "source_receipt", "retrieval_receipt", "willay_sidecar"}
+
+
+class AdjunctError(ValueError):
+    """An offline adjunct crossed its byte, identity or authority boundary."""
+
+
+def _require(ok: bool, reason: str) -> None:
+    if not ok:
+        raise AdjunctError(reason)
+
+
+def _sha(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _digest(value: Any) -> bool:
+    return isinstance(value, str) and bool(_HEX64.fullmatch(value)) and value != "0" * 64
+
+
+def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        _require(key not in result, "duplicate JSON member")
+        result[key] = value
+    return result
+
+
+def _nonfinite(_: str) -> float:
+    raise AdjunctError("nonfinite JSON number")
+
+
+def _finite(value: str) -> float:
+    result = float(value)
+    _require(math.isfinite(result), "nonfinite JSON number")
+    return result
+
+
+def _integer(value: str) -> int:
+    _require(len(value) <= 128, "oversized JSON integer")
+    return int(value)
+
+
+def _object(raw: bytes, *, limit: int = _MAX_REVIEW_BYTES) -> dict[str, Any]:
+    _require(type(raw) is bytes and 0 < len(raw) <= limit, "missing or oversized JSON object")
+    try:
+        value = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique, parse_float=_finite,
+            parse_constant=_nonfinite, parse_int=_integer,
+        )
+        _require(isinstance(value, dict), "expected JSON object")
+        canonical_bytes(value)  # reject unpaired surrogates before binding
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
+        raise AdjunctError("invalid JSON object") from error
+    return value
+
+
+def _same(left: Any, right: Any) -> bool:
+    return canonical_bytes(left) == canonical_bytes(right)
+
+
+def _case_map(rows: Any) -> dict[str, dict[str, Any]]:
+    _require(isinstance(rows, list) and 0 < len(rows) <= _MAX_CASES, "invalid fixture case count")
+    result = {}
+    for row in rows:
+        _require(isinstance(row, dict), "invalid fixture case")
+        scope = row.get("scope")
+        _require(isinstance(scope, str) and 0 < len(scope) <= 128 and scope not in result,
+                 "invalid or duplicate fixture scope")
+        result[scope] = row
+    return result
+
+
+def _no_extra_authority(value: dict[str, Any]) -> bool:
+    return all(k not in value or value[k] == "NONE" for k in (
+        "training_authority", "promotion_authority", "execution_authority",
+        "merge_authority", "provider_mutation",
+    )) and ("production_authority" not in value or value["production_authority"] is False)
+
+
+def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval_sha: str) -> int:
+    _require(_no_extra_authority(retrieval) and _no_extra_authority(sidecar), "fixture authority drift")
+    _require(retrieval.get("schema") == "szl.synthetic-typed-retrieval-review/v1"
+             and retrieval.get("status") == "REVIEW_ONLY"
+             and retrieval.get("promotion_authority") == "NONE"
+             and retrieval.get("receipt_signature") == "NOT_EMITTED", "retrieval fixture authority drift")
+    _require(sidecar.get("schema") == "szl.synthetic-hirag-willay-review/v1"
+             and sidecar.get("status") == "REVIEW_ONLY"
+             and sidecar.get("proof") == "NOT_VERIFIED"
+             and sidecar.get("signature") == "NOT_EMITTED"
+             and sidecar.get("training_authority") == "NONE"
+             and sidecar.get("promotion_authority") == "NONE"
+             and sidecar.get("production_authority") is False, "Willay fixture authority drift")
+    _require(sidecar.get("retrieval_source_receipt_sha256") == retrieval_sha
+             and _digest(retrieval.get("source_sha256"))
+             and sidecar.get("retrieval_source_sha256") == retrieval["source_sha256"],
+             "retrieval receipt identity mismatch")
+    _require(_same(sidecar.get("entropy_definition"), retrieval.get("entropy_definition")),
+             "entropy definition mismatch")
+    pin = sidecar.get("upstream_pin")
+    _require(isinstance(pin, str) and bool(_HEX40.fullmatch(pin)) and pin != "0" * 40,
+             "missing Willay source revision")
+    sources = sidecar.get("checker_sources_sha256")
+    _require(isinstance(sources, dict) and set(sources) == {
+        "readable_flow.py", "evidence_flow.py", "RECEIPT.json"
+    } and all(_digest(x) for x in sources.values()), "missing checker source binding")
+    leaf_hashes = retrieval.get("source_record_files_sha256")
+    _require(isinstance(leaf_hashes, dict) and len(leaf_hashes) <= 2 * _MAX_CASES
+             and all(_digest(d) for d in leaf_hashes.values())
+             and type(sidecar.get("source_leaf_count_verified")) is int
+             and sidecar["source_leaf_count_verified"] == len(leaf_hashes), "leaf digest binding mismatch")
+    expected = _case_map(retrieval["results"]["typed_dag"]["cases"])
+    actual = _case_map(sidecar.get("records"))
+    _require(actual.keys() == expected.keys(), "fixture case set mismatch")
+    _require(type(sidecar.get("checker_invocations")) is int
+             and sidecar["checker_invocations"] == 2 * len(actual), "checker coverage mismatch")
+    for scope, record in actual.items():
+        row = expected[scope]
+        evaluation = {
+            "status": row["status"], "answer": row["answer"],
+            "correct_development_fixture": row["correct"], "entropy_bits": row["entropy_bits"],
+            "gold_evidence": row["gold_evidence"], "gold_recall": row["gold_recall"],
+            "retrieved": row["retrieved"],
+        }
+        _require(record.get("source_receipt_sha256") == retrieval_sha
+                 and _same(record.get("retrieval_evaluation"), evaluation),
+                 "retrieval evaluation binding mismatch")
+        declarations = record.get("static_declaration_ascii")
+        _require(isinstance(declarations, str) and declarations.isascii()
+                 and _sha(declarations.encode("ascii")) == record.get("static_declaration_sha256"),
+                 "declaration byte binding mismatch")
+        slots = record.get("source_slots")
+        _require(isinstance(slots, list) and len(slots) == 2, "source slot shape mismatch")
+        claims = {}
+        for slot in slots:
+            _require(isinstance(slot, dict), "source slot shape mismatch")
+            key = slot.get("record_id")
+            digest = slot.get("record_sha256")
+            if key is None:
+                _require(digest is None and slot.get("label") == "Unavailable", "missing source label drift")
+            else:
+                _require(isinstance(key, str) and key not in claims and _digest(digest)
+                         and leaf_hashes.get(key) == digest and slot.get("label") == "Synthetic",
+                         "synthetic source label or digest drift")
+                claims[key] = digest
+        _require(_same(claims, row.get("source_record_sha256")), "retrieved leaf set mismatch")
+        modes = record.get("willay_static")
+        _require(isinstance(modes, dict) and set(modes) == {"normal", "optimized"}, "checker mode coverage")
+        for result in modes.values():
+            _require(isinstance(result, dict) and type(result.get("exit_code")) is int
+                     and result["exit_code"] == 0 and result.get("checker_status") == "STATIC_CHECKED_UNQUALIFIED"
+                     and all(result.get(k) is False for k in ("measurement_verified", "proof_verified", "production_authority"))
+                     and _digest(result.get("ir_sha256")), "checker authority or output drift")
+            stdout = result.get("stdout_utf8")
+            _require(isinstance(stdout, str) and _sha(stdout.encode("utf-8")) == result.get("stdout_sha256"),
+                     "checker output byte digest mismatch")
+            parsed = _object(stdout.encode("utf-8"))
+            _require(parsed.get("status") == result["checker_status"]
+                     and parsed.get("ir_sha256") == result["ir_sha256"]
+                     and _same(parsed.get("outputs"), result.get("outputs"))
+                     and all(parsed.get(k) is False for k in ("measurement_verified", "proof_verified", "production_authority")),
+                     "checker output binding mismatch")
+        _require(modes["normal"]["stdout_sha256"] == modes["optimized"]["stdout_sha256"],
+                 "checker mode drift")
+    return len(actual)
+
+
+def bind_review_adjunct(
+    *, source_revision: str, state_raw: bytes, candidates_raw: bytes,
+    input_raw: bytes, source_receipt_raw: bytes, retrieval_receipt_raw: bytes,
+    willay_sidecar_raw: bytes, expected_file_sha256: dict[str, str],
+) -> dict[str, Any]:
+    """Bind exact public-review input and independent synthetic fixture receipts.
+
+    Opt-in pure function; caller owns reference authenticity. The returned
+    adjunct contains no candidate content, raw evidence or executable actions.
+    No current workflow calls this adapter.
+    """
+    _require(isinstance(source_revision, str) and bool(_HEX40.fullmatch(source_revision))
+             and source_revision != "0" * 40, "missing exact source revision")
+    _require(isinstance(expected_file_sha256, dict) and set(expected_file_sha256) == _FILE_KEYS
+             and all(_digest(v) for v in expected_file_sha256.values()), "missing independent file references")
+    inputs = {"input": input_raw, "source_receipt": source_receipt_raw,
+              "retrieval_receipt": retrieval_receipt_raw, "willay_sidecar": willay_sidecar_raw}
+    parsed = {}
+    for key, raw in inputs.items():
+        parsed[key] = _object(raw)
+        _require(_sha(raw) == expected_file_sha256[key], "expected file digest mismatch")
+    state = _object(state_raw, limit=MAX_STATE_BYTES)
+    _require(type(candidates_raw) is bytes and 0 < len(candidates_raw) <= MAX_CANDIDATE_BYTES,
+             "missing or oversized candidate set")
+    for line in candidates_raw.splitlines():
+        if line.strip():
+            _object(line)
+    _require(all(type(state.get(k)) is int and state[k] == 0 for k in (
+        "private_graph_nodes_loaded", "raw_graph_nodes_admitted_to_gradients")), "private graph boundary drift")
+    _require(state.get("state_sha256") == _sha(canonical_bytes({
+        k: v for k, v in state.items() if k != "state_sha256"
+    })), "state canonical digest mismatch")
+    try:
+        rebuilt, source = build_input(source_revision, state_raw, candidates_raw,
+                                      required_source_count=EXPECTED_PUBLIC_SOURCE_COUNT)
+        _require(_same(rebuilt, parsed["input"]) and _same(source, parsed["source_receipt"]),
+                 "review input or source receipt differs from exact rebuild")
+        count = _check_sidecar(parsed["willay_sidecar"], parsed["retrieval_receipt"],
+                               expected_file_sha256["retrieval_receipt"])
+    except AdjunctError:
+        raise
+    except (PacketError, SnapshotError, KeyError, TypeError, ValueError, UnicodeError, RecursionError) as error:
+        raise AdjunctError("review or synthetic fixture binding rejected") from error
+    result = {
+        "schema": "szl.ouroboros.typed-retrieval-adjunct-review/v1",
+        "status": "REVIEW_ONLY", "relation": "INDEPENDENT_SYNTHETIC_CONTRACT_TEST_NOT_CANDIDATE_EVIDENCE",
+        "source_revision": source_revision, "candidate_set_sha256": source["candidate_set_sha256"],
+        "input_sha256": rebuilt["input_sha256"], "source_receipt_sha256": source["receipt_sha256"],
+        "file_sha256": dict(sorted(expected_file_sha256.items())), "synthetic_case_count": count,
+        "proof": "NOT_VERIFIED", "signature": "NOT_EMITTED",
+        "authority": {"training": "NONE", "promotion": "NONE", "execution": "NONE",
+                      "merge": "NONE", "provider_mutation": "NONE"},
+    }
+    result["adjunct_sha256"] = _sha(canonical_bytes(result))
+    return result
