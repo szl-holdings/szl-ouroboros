@@ -47,21 +47,27 @@ def fixture():
     leaf = sha(b"synthetic record")
     case = {"scope": "fixture", "status": "ABSTAIN_INSUFFICIENT", "answer": None,
             "correct": True, "entropy_bits": 0.0, "gold_evidence": ["leaf"],
-            "gold_recall": 1.0, "retrieved": ["leaf"], "source_record_sha256": {"leaf": leaf}}
+            "gold_recall": 1.0, "retrieved": ["leaf"], "source_record_sha256": {"leaf": leaf},
+            "evidence": ["leaf"], "independent_sources": 1}
     retrieval = {"schema": "szl.synthetic-typed-retrieval-review/v1", "status": "REVIEW_ONLY",
                  "promotion_authority": "NONE", "receipt_signature": "NOT_EMITTED",
                  "source_sha256": sha(b"synthetic source"),
                  "source_record_files_sha256": {"leaf": leaf},
                  "entropy_definition": "empirical descriptive fixture",
                  "results": {"typed_dag": {"cases": [case]}}}
-    out = {"status": "STATIC_CHECKED_UNQUALIFIED", "ir_sha256": sha(b"fixture ir"), "outputs": [],
-           "measurement_verified": False, "proof_verified": False, "production_authority": False}
+    outputs = [{"id": "result", "source_labels": ["Synthetic", "Unavailable"], "contains_unavailable": True}]
+    out = {"status": "STATIC_CHECKED_UNQUALIFIED", "ir_sha256": sha(b"fixture ir"), "outputs": outputs,
+           "reason": None, "line": None, "measurement_verified": False, "proof_verified": False,
+           "production_authority": False}
     stdout = raw(out).decode("utf-8")
-    mode = {"exit_code": 0, "checker_status": out["status"], "ir_sha256": out["ir_sha256"],
-            "outputs": [], "measurement_verified": False, "proof_verified": False,
+    mode = {"argv": ["fixture-python", "-B", "fixture-checker.py"],
+            "exit_code": 0, "checker_status": out["status"], "ir_sha256": out["ir_sha256"],
+            "outputs": outputs, "measurement_verified": False, "proof_verified": False,
             "production_authority": False, "stdout_utf8": stdout,
             "stdout_sha256": sha(stdout.encode())}
-    declaration = "source candidate is Synthetic\nsource oracle is Unavailable\n"
+    optimized = copy.deepcopy(mode)
+    optimized["argv"].insert(1, "-O")
+    declaration = "source left is Synthetic\nsource right is Unavailable\njoin result from left and right\nshow result\n"
     record = {"scope": "fixture", "source_receipt_sha256": sha(raw(retrieval)),
               "retrieval_evaluation": {"status": case["status"], "answer": case["answer"],
                   "correct_development_fixture": case["correct"], "entropy_bits": case["entropy_bits"],
@@ -70,7 +76,7 @@ def fixture():
               "static_declaration_ascii": declaration, "static_declaration_sha256": sha(declaration.encode()),
               "source_slots": [{"name": "left", "label": "Synthetic", "record_id": "leaf", "record_sha256": leaf},
                                {"name": "right", "label": "Unavailable", "record_id": None, "record_sha256": None}],
-              "willay_static": {"normal": mode, "optimized": copy.deepcopy(mode)}}
+              "willay_static": {"normal": mode, "optimized": optimized}}
     sidecar = {"schema": "szl.synthetic-hirag-willay-review/v1", "status": "REVIEW_ONLY",
                "proof": "NOT_VERIFIED", "signature": "NOT_EMITTED", "training_authority": "NONE",
                "promotion_authority": "NONE", "production_authority": False,
@@ -211,5 +217,62 @@ def test_retrieval_authority_escalation_even_with_new_sidecar_reference():
         sidecar["retrieval_source_receipt_sha256"] = digest
         sidecar["records"][0]["source_receipt_sha256"] = digest
     rewrite(values, "willay_sidecar", rebind)
+    with pytest.raises(AdjunctError):
+        bind_review_adjunct(**values)
+
+def omit_slot_names(sidecar):
+    for slot in sidecar["records"][0]["source_slots"]:
+        slot.pop("name")
+
+
+def rehash_declaration(sidecar, declaration):
+    record = sidecar["records"][0]
+    record["static_declaration_ascii"] = declaration
+    record["static_declaration_sha256"] = sha(declaration.encode("ascii"))
+
+
+def rehash_outputs(sidecar, outputs):
+    for mode in sidecar["records"][0]["willay_static"].values():
+        mode["outputs"] = outputs
+        stdout = json.loads(mode["stdout_utf8"])
+        stdout["outputs"] = outputs
+        mode["stdout_utf8"] = raw(stdout).decode("utf-8")
+        mode["stdout_sha256"] = sha(mode["stdout_utf8"].encode())
+
+
+@pytest.mark.parametrize("mutation", [
+    omit_slot_names,
+    lambda s: s["records"][0].update(production_authority=True),
+    lambda s: rehash_declaration(s, ""),
+    lambda s: rehash_declaration(s, "source left is Unavailable\nsource right is Synthetic\njoin result from left and right\nshow result\n"),
+    lambda s: s["records"][0]["source_slots"].reverse(),
+    lambda s: s["records"][0]["source_slots"][0].update(name="right"),
+    lambda s: s["records"][0]["source_slots"][0].update(execution_authority="GRANTED"),
+    lambda s: rehash_outputs(s, [{"id": "result", "source_labels": ["Synthetic"], "contains_unavailable": False}]),
+    lambda s: s["records"][0]["willay_static"]["normal"].update(extra="not allowed"),
+    lambda s: s["records"][0]["willay_static"]["optimized"].update(argv=["fixture-python", "-B", "fixture-checker.py"]),
+])
+def test_digest_consistent_malformed_nested_fixture_rejected(mutation):
+    values = args()
+    rewrite(values, "willay_sidecar", mutation)
+    with pytest.raises(AdjunctError):
+        bind_review_adjunct(**values)
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_both_entropy_definitions_absent_or_empty_even_after_rebinding(missing):
+    values = args()
+    def strip_entropy(receipt):
+        if missing:
+            receipt.pop("entropy_definition")
+        else:
+            receipt["entropy_definition"] = " "
+    rewrite(values, "retrieval_receipt", strip_entropy)
+    digest = values["expected_file_sha256"]["retrieval_receipt"]
+    def sidecar_mutation(sidecar):
+        strip_entropy(sidecar)
+        sidecar["retrieval_source_receipt_sha256"] = digest
+        sidecar["records"][0]["source_receipt_sha256"] = digest
+    rewrite(values, "willay_sidecar", sidecar_mutation)
     with pytest.raises(AdjunctError):
         bind_review_adjunct(**values)

@@ -90,6 +90,10 @@ def _same(left: Any, right: Any) -> bool:
     return canonical_bytes(left) == canonical_bytes(right)
 
 
+def _exact_fields(value: Any, fields: set[str], reason: str) -> None:
+    _require(isinstance(value, dict) and set(value) == fields, reason)
+
+
 def _case_map(rows: Any) -> dict[str, dict[str, Any]]:
     _require(isinstance(rows, list) and 0 < len(rows) <= _MAX_CASES, "invalid fixture case count")
     result = {}
@@ -126,8 +130,9 @@ def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval
              and _digest(retrieval.get("source_sha256"))
              and sidecar.get("retrieval_source_sha256") == retrieval["source_sha256"],
              "retrieval receipt identity mismatch")
-    _require(_same(sidecar.get("entropy_definition"), retrieval.get("entropy_definition")),
-             "entropy definition mismatch")
+    entropy = retrieval.get("entropy_definition")
+    _require(isinstance(entropy, str) and bool(entropy.strip()) and len(entropy) <= 4096
+             and _same(sidecar.get("entropy_definition"), entropy), "entropy definition missing or mismatch")
     pin = sidecar.get("upstream_pin")
     _require(isinstance(pin, str) and bool(_HEX40.fullmatch(pin)) and pin != "0" * 40,
              "missing Willay source revision")
@@ -147,6 +152,12 @@ def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval
              and sidecar["checker_invocations"] == 2 * len(actual), "checker coverage mismatch")
     for scope, record in actual.items():
         row = expected[scope]
+        _exact_fields(record, {"scope", "source_receipt_sha256", "retrieval_evaluation",
+                              "static_declaration_ascii", "static_declaration_sha256",
+                              "source_slots", "willay_static"}, "fixture sidecar case fields")
+        _exact_fields(row, {"scope", "status", "answer", "correct", "entropy_bits",
+                          "gold_evidence", "gold_recall", "retrieved", "source_record_sha256",
+                          "evidence", "independent_sources"}, "retrieval fixture case fields")
         evaluation = {
             "status": row["status"], "answer": row["answer"],
             "correct_development_fixture": row["correct"], "entropy_bits": row["entropy_bits"],
@@ -157,16 +168,25 @@ def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval
                  and _same(record.get("retrieval_evaluation"), evaluation),
                  "retrieval evaluation binding mismatch")
         declarations = record.get("static_declaration_ascii")
-        _require(isinstance(declarations, str) and declarations.isascii()
+        _require(isinstance(declarations, str) and bool(declarations) and declarations.isascii()
                  and _sha(declarations.encode("ascii")) == record.get("static_declaration_sha256"),
                  "declaration byte binding mismatch")
         slots = record.get("source_slots")
         _require(isinstance(slots, list) and len(slots) == 2, "source slot shape mismatch")
         claims = {}
-        for slot in slots:
-            _require(isinstance(slot, dict), "source slot shape mismatch")
-            key = slot.get("record_id")
-            digest = slot.get("record_sha256")
+        evidence = row.get("evidence")
+        _require(isinstance(evidence, list) and len(evidence) <= 2
+                 and all(isinstance(key, str) and bool(key) for key in evidence)
+                 and len(set(evidence)) == len(evidence), "retrieved evidence identity shape")
+        labels = []
+        for i, (slot, name) in enumerate(zip(slots, ("left", "right"))):
+            _exact_fields(slot, {"name", "label", "record_id", "record_sha256"},
+                          "source slot shape mismatch")
+            _require(slot["name"] == name
+                     and slot["record_id"] == (evidence[i] if i < len(evidence) else None),
+                     "source slot order or identity mismatch")
+            key = slot["record_id"]
+            digest = slot["record_sha256"]
             if key is None:
                 _require(digest is None and slot.get("label") == "Unavailable", "missing source label drift")
             else:
@@ -174,11 +194,29 @@ def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval
                          and leaf_hashes.get(key) == digest and slot.get("label") == "Synthetic",
                          "synthetic source label or digest drift")
                 claims[key] = digest
+            labels.append(slot["label"])
         _require(_same(claims, row.get("source_record_sha256")), "retrieved leaf set mismatch")
+        # This fixture uses the pinned readable-flow declaration grammar, not arbitrary
+        # Willay programs. The two source labels must match the exact joined declaration.
+        expected_declaration = (
+            f"source left is {labels[0]}\nsource right is {labels[1]}\n"
+            "join result from left and right\nshow result\n"
+        )
+        _require(declarations == expected_declaration, "declaration labels or grammar mismatch")
+        expected_outputs = [{"id": "result", "source_labels": sorted(set(labels)),
+                             "contains_unavailable": "Unavailable" in labels}]
         modes = record.get("willay_static")
         _require(isinstance(modes, dict) and set(modes) == {"normal", "optimized"}, "checker mode coverage")
-        for result in modes.values():
-            _require(isinstance(result, dict) and type(result.get("exit_code")) is int
+        for mode, result in modes.items():
+            _exact_fields(result, {"argv", "exit_code", "checker_status", "stdout_sha256",
+                                   "stdout_utf8", "ir_sha256", "outputs", "measurement_verified",
+                                   "proof_verified", "production_authority"}, "checker result fields")
+            argv = result["argv"]
+            flags = ["-O", "-B"] if mode == "optimized" else ["-B"]
+            _require(isinstance(argv, list) and len(argv) == len(flags) + 2
+                     and all(isinstance(x, str) and bool(x) for x in argv)
+                     and argv[1:-1] == flags, "checker invocation mode mismatch")
+            _require(type(result.get("exit_code")) is int
                      and result["exit_code"] == 0 and result.get("checker_status") == "STATIC_CHECKED_UNQUALIFIED"
                      and all(result.get(k) is False for k in ("measurement_verified", "proof_verified", "production_authority"))
                      and _digest(result.get("ir_sha256")), "checker authority or output drift")
@@ -186,9 +224,14 @@ def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval
             _require(isinstance(stdout, str) and _sha(stdout.encode("utf-8")) == result.get("stdout_sha256"),
                      "checker output byte digest mismatch")
             parsed = _object(stdout.encode("utf-8"))
+            _exact_fields(parsed, {"status", "reason", "line", "ir_sha256", "outputs",
+                                   "measurement_verified", "proof_verified", "production_authority"},
+                          "checker stdout fields")
             _require(parsed.get("status") == result["checker_status"]
+                     and parsed.get("reason") is None and parsed.get("line") is None
                      and parsed.get("ir_sha256") == result["ir_sha256"]
                      and _same(parsed.get("outputs"), result.get("outputs"))
+                     and _same(parsed.get("outputs"), expected_outputs)
                      and all(parsed.get(k) is False for k in ("measurement_verified", "proof_verified", "production_authority")),
                      "checker output binding mismatch")
         _require(modes["normal"]["stdout_sha256"] == modes["optimized"]["stdout_sha256"],
