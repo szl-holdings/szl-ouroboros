@@ -44,7 +44,9 @@ def packet():
 
 def fixture():
     # Labels/digests are invented test data, not claims of checker execution.
-    leaf = sha(b"synthetic record")
+    source_record = {"id": "leaf", "scope": "fixture", "source": "synthetic-A", "level": 1,
+                     "claim": "4", "unit": "cm", "text": "Synthetic observation"}
+    leaf = sha(raw(source_record))
     case = {"scope": "fixture", "status": "ABSTAIN_INSUFFICIENT", "answer": None,
             "correct": True, "entropy_bits": 0.0, "gold_evidence": ["leaf"],
             "gold_recall": 1.0, "retrieved": ["leaf"], "source_record_sha256": {"leaf": leaf},
@@ -52,9 +54,12 @@ def fixture():
     retrieval = {"schema": "szl.synthetic-typed-retrieval-review/v1", "status": "REVIEW_ONLY",
                  "promotion_authority": "NONE", "receipt_signature": "NOT_EMITTED",
                  "source_sha256": sha(b"synthetic source"),
-                 "source_record_files_sha256": {"leaf": leaf},
-                 "entropy_definition": "empirical descriptive fixture",
-                 "results": {"typed_dag": {"cases": [case]}}}
+                 "source_record_files_sha256": {"leaf": leaf}, "source_records": {"leaf": source_record},
+                 "source_record_digest_definition": "SHA256 of each independently addressable canonical synthetic record JSON bytes; not external observations",
+                 "budget_each": 3,
+                 "entropy_definition": "Shannon H in bits over empirical equally-weighted distinct independent-source observations of (value,unit); undefined when empty, not calibrated confidence",
+                 "results": {"typed_dag": {"cases": [case], "correct": 1, "total": 1,
+                                           "abstained": 1, "mean_gold_recall": 1.0}}}
     outputs = [{"id": "result", "source_labels": ["Synthetic", "Unavailable"], "contains_unavailable": True}]
     out = {"status": "STATIC_CHECKED_UNQUALIFIED", "ir_sha256": sha(b"fixture ir"), "outputs": outputs,
            "reason": None, "line": None, "measurement_verified": False, "proof_verified": False,
@@ -276,3 +281,101 @@ def test_both_entropy_definitions_absent_or_empty_even_after_rebinding(missing):
     rewrite(values, "willay_sidecar", sidecar_mutation)
     with pytest.raises(AdjunctError):
         bind_review_adjunct(**values)
+
+def rebind_retrieval_case(values, mutation):
+    def change(receipt):
+        mutation(receipt["results"]["typed_dag"]["cases"][0])
+    rewrite(values, "retrieval_receipt", change)
+    receipt = json.loads(values["retrieval_receipt_raw"])
+    case = receipt["results"]["typed_dag"]["cases"][0]
+    digest = values["expected_file_sha256"]["retrieval_receipt"]
+    def sidecar_change(sidecar):
+        sidecar["retrieval_source_receipt_sha256"] = digest
+        record = sidecar["records"][0]
+        record["source_receipt_sha256"] = digest
+        evaluation = record["retrieval_evaluation"]
+        for k in ("status", "answer", "entropy_bits", "gold_evidence", "gold_recall", "retrieved"):
+            evaluation[k] = case[k]
+        evaluation["correct_development_fixture"] = case["correct"]
+    rewrite(values, "willay_sidecar", sidecar_change)
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda c: c.update(retrieved=[]),
+    lambda c: c.update(independent_sources=99),
+    lambda c: c.update(gold_recall=2.0),
+    lambda c: c.update(status="UNKNOWN_FIELD"),
+    lambda c: c.update(retrieved=["leaf", "leaf"]),
+    lambda c: c.update(evidence=["leaf", "leaf"]),
+    lambda c: c.update(gold_evidence=["leaf", "leaf"]),
+    lambda c: c.update(independent_sources=True),
+    lambda c: c.update(gold_recall=True),
+    lambda c: c.update(gold_recall=0.0),
+    lambda c: c.update(gold_evidence=[], gold_recall=1.0),
+    lambda c: c.update(entropy_bits=None),
+    lambda c: c.update(entropy_bits=True),
+    lambda c: c.update(entropy_bits=1.0),
+    lambda c: c.update(entropy_bits=-1.0),
+    lambda c: c.update(answer="4"),
+    lambda c: c.update(status="ANSWER_SYNTHETIC", answer="4"),
+    lambda c: c.update(correct=1),
+    lambda c: c.update(gold_evidence=["not-a-source"]),
+    lambda c: c.update(retrieved=["leaf", "a", "b", "c"]),
+    lambda c: c.update(retrieved=["leaf", 123]),
+    lambda c: c.update(source_record_sha256={"leaf": "f" * 64}),
+])
+def test_digest_consistent_malformed_retrieval_case_rejected(mutation):
+    values = args()
+    rebind_retrieval_case(values, mutation)
+    with pytest.raises(AdjunctError):
+        bind_review_adjunct(**values)
+
+
+@pytest.mark.parametrize("field,value", [("scope", "other"), ("source", "changed"),
+                                         ("claim", "9"), ("level", True)])
+def test_source_record_bytes_and_scope_are_required(field, value):
+    values = args()
+    rewrite(values, "retrieval_receipt", lambda r: r["source_records"]["leaf"].update({field: value}))
+    digest = values["expected_file_sha256"]["retrieval_receipt"]
+    def sidecar_change(sidecar):
+        sidecar["retrieval_source_receipt_sha256"] = digest
+        sidecar["records"][0]["source_receipt_sha256"] = digest
+    rewrite(values, "willay_sidecar", sidecar_change)
+    with pytest.raises(AdjunctError):
+        bind_review_adjunct(**values)
+
+
+def test_rehashed_source_record_scope_still_rejected():
+    values = args()
+    def mutate(retrieval):
+        record = retrieval["source_records"]["leaf"]
+        record["scope"] = "other"
+        leaf_hash = sha(raw(record))
+        retrieval["source_record_files_sha256"]["leaf"] = leaf_hash
+        retrieval["results"]["typed_dag"]["cases"][0]["source_record_sha256"]["leaf"] = leaf_hash
+    rewrite(values, "retrieval_receipt", mutate)
+    digest = values["expected_file_sha256"]["retrieval_receipt"]
+    record_hash = json.loads(values["retrieval_receipt_raw"])["source_record_files_sha256"]["leaf"]
+    def sidecar_change(sidecar):
+        sidecar["retrieval_source_receipt_sha256"] = digest
+        record = sidecar["records"][0]
+        record["source_receipt_sha256"] = digest
+        record["source_slots"][0]["record_sha256"] = record_hash
+    rewrite(values, "willay_sidecar", sidecar_change)
+    with pytest.raises(AdjunctError):
+        bind_review_adjunct(**values)
+
+
+def test_reported_correctness_is_not_elevated_to_oracle_truth():
+    values = args()
+    rebind_retrieval_case(values, lambda c: c.update(correct=False))
+    # Correctness is a declared test label; recompute only aggregate consistency.
+    rewrite(values, "retrieval_receipt", lambda r: r["results"]["typed_dag"].update(correct=0))
+    digest = values["expected_file_sha256"]["retrieval_receipt"]
+    def sidecar_change(sidecar):
+        sidecar["retrieval_source_receipt_sha256"] = digest
+        sidecar["records"][0]["source_receipt_sha256"] = digest
+    rewrite(values, "willay_sidecar", sidecar_change)
+    out = bind_review_adjunct(**values)
+    assert out["proof"] == "NOT_VERIFIED"
+    assert set(out["authority"].values()) == {"NONE"}

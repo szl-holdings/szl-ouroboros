@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from typing import Any
 
 from scripts.prepare_codex_frontier_review import (
@@ -29,6 +30,16 @@ _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _MAX_REVIEW_BYTES = 1024 * 1024
 _MAX_CASES = 64
+_MAX_RETRIEVAL_BUDGET = 32
+_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_ENTROPY_DEFINITION = (
+    "Shannon H in bits over empirical equally-weighted distinct independent-source "
+    "observations of (value,unit); undefined when empty, not calibrated confidence"
+)
+_RECORD_DIGEST_DEFINITION = (
+    "SHA256 of each independently addressable canonical synthetic record JSON bytes; "
+    "not external observations"
+)
 _FILE_KEYS = {"input", "source_receipt", "retrieval_receipt", "willay_sidecar"}
 
 
@@ -106,6 +117,121 @@ def _case_map(rows: Any) -> dict[str, dict[str, Any]]:
     return result
 
 
+def _id(value: Any) -> bool:
+    return isinstance(value, str) and bool(_ID.fullmatch(value))
+
+
+def _ids(value: Any, maximum: int, reason: str) -> list[str]:
+    _require(isinstance(value, list) and len(value) <= maximum
+             and all(_id(key) for key in value) and len(set(value)) == len(value), reason)
+    return value
+
+
+def _number(value: Any, minimum: float, maximum: float | None = None) -> bool:
+    return (type(value) in (int, float) and math.isfinite(value) and value >= minimum
+            and (maximum is None or value <= maximum))
+
+
+def _record_catalog(retrieval: dict[str, Any], hashes: dict[str, str]) -> dict[str, dict[str, Any]]:
+    # This checks original retained synthetic source-record bytes only. Source
+    # labels and gold IDs are fixture declarations, not real-world independence,
+    # measurements, external provenance, or independently adjudicated gold truth.
+    _require(retrieval.get("source_record_digest_definition") == _RECORD_DIGEST_DEFINITION,
+             "source record digest definition")
+    records = retrieval.get("source_records")
+    _require(isinstance(records, dict) and set(records) == set(hashes),
+             "source record inventory mismatch")
+    for key, record in records.items():
+        _exact_fields(record, {"id", "level", "text", "scope", "claim", "unit", "source"},
+                      "synthetic source record fields")
+        _require(_id(key) and record["id"] == key and _id(record["scope"])
+                 and _id(record["source"]) and type(record["level"]) is int
+                 and record["level"] in (1, 2), "synthetic source identity mismatch")
+        _require(all(isinstance(record[k], str) and record[k].isascii()
+                     and bool(record[k].strip()) and len(record[k]) <= 8192
+                     for k in ("claim", "unit", "text")), "synthetic source record values")
+        # Source fixture canonical encoding is ASCII; verified above, so the
+        # existing canonical_bytes function produces the same exact record bytes.
+        _require(_sha(canonical_bytes(record)) == hashes[key], "synthetic source record byte mismatch")
+    return records
+
+
+def _validate_retrieval_case(row: dict[str, Any], records: dict[str, dict[str, Any]],
+                             hashes: dict[str, str], budget: int) -> None:
+    _exact_fields(row, {"scope", "status", "answer", "correct", "entropy_bits",
+                        "gold_evidence", "gold_recall", "retrieved", "source_record_sha256",
+                        "evidence", "independent_sources"}, "retrieval fixture case fields")
+    scope = row["scope"]
+    _require(_id(scope) and type(row["correct"]) is bool, "fixture scope or reported correctness type")
+    retrieved = _ids(row["retrieved"], budget, "retrieved ID budget or uniqueness")
+    evidence = _ids(row["evidence"], 2, "evidence ID budget or uniqueness")
+    gold = _ids(row["gold_evidence"], 2, "gold ID budget or uniqueness")
+    _require(set(evidence) <= set(retrieved), "evidence is not a subset of retrieved IDs")
+    _require(all(key in records and records[key]["scope"] == scope for key in gold),
+             "gold scope or source record mismatch")
+    # Navigation IDs are opaque: this receipt has record bytes only for claim
+    # leaves, not the complete graph. Such IDs never count as evidence.
+    representatives = {}
+    for key in retrieved:
+        if key not in records:
+            continue
+        record = records[key]
+        _require(record["scope"] == scope, "retrieved source scope mismatch")
+        source = record["source"]
+        signature = (record["claim"], record["unit"])
+        if source in representatives:
+            _require(representatives[source][1] == signature, "contradictory repeated source label")
+        else:
+            representatives[source] = (key, signature)
+    expected_evidence = sorted(key for key, _ in representatives.values())
+    _require(evidence == expected_evidence and type(row["independent_sources"]) is int
+             and row["independent_sources"] == len(representatives),
+             "source label representatives or count mismatch")
+    _require(_same(row["source_record_sha256"], {key: hashes[key] for key in evidence}),
+             "source evidence digest set mismatch")
+    expected_recall = len(set(gold) & set(retrieved)) / len(gold) if gold else None
+    recall = row["gold_recall"]
+    _require((expected_recall is None and recall is None)
+             or (expected_recall is not None and _number(recall, 0.0, 1.0)
+                 and recall == expected_recall), "gold recall mismatch")
+    counts = Counter(signature for _, signature in representatives.values())
+    total = len(representatives)
+    entropy = -sum((n / total) * math.log2(n / total) for n in counts.values()) if total else None
+    observed_entropy = row["entropy_bits"]
+    _require((entropy is None and observed_entropy is None)
+             or (entropy is not None and _number(observed_entropy, 0.0)
+                 and observed_entropy == entropy), "descriptive source entropy mismatch")
+    # Exactly the four states emitted by the retained fixture's complete-case
+    # evaluator. This is internal synthetic consistency, not model correctness.
+    if any(unit != "cm" for _, unit in counts):
+        status, answer = "ABSTAIN_UNIT", None
+    elif len(counts) > 1:
+        status, answer = "ABSTAIN_CONTRADICTION", None
+    elif total < 2:
+        status, answer = "ABSTAIN_INSUFFICIENT", None
+    else:
+        status, answer = "ANSWER_SYNTHETIC", next(iter(counts))[0]
+    _require(row["status"] == status and _same(row["answer"], answer),
+             "synthetic verdict or answer mismatch")
+
+
+def _validate_typed_result(result: dict[str, Any], rows: dict[str, dict[str, Any]]) -> None:
+    _exact_fields(result, {"correct", "total", "abstained", "mean_gold_recall", "cases"},
+                  "typed retrieval summary fields")
+    vals = list(rows.values())
+    recalls = [row["gold_recall"] for row in vals if row["gold_recall"] is not None]
+    mean = sum(recalls) / len(recalls) if recalls else None
+    _require(all(type(result[k]) is int for k in ("correct", "total", "abstained"))
+             and result["correct"] == sum(row["correct"] for row in vals)
+             and result["total"] == len(vals)
+             and result["abstained"] == sum(row["answer"] is None for row in vals),
+             "typed retrieval summary count mismatch")
+    observed = result["mean_gold_recall"]
+    _require((mean is None and observed is None)
+             or (mean is not None and _number(observed, 0.0, 1.0) and observed == mean),
+             "typed retrieval mean recall mismatch")
+
+
 def _no_extra_authority(value: dict[str, Any]) -> bool:
     return all(k not in value or value[k] == "NONE" for k in (
         "training_authority", "promotion_authority", "execution_authority",
@@ -131,7 +257,7 @@ def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval
              and sidecar.get("retrieval_source_sha256") == retrieval["source_sha256"],
              "retrieval receipt identity mismatch")
     entropy = retrieval.get("entropy_definition")
-    _require(isinstance(entropy, str) and bool(entropy.strip()) and len(entropy) <= 4096
+    _require(entropy == _ENTROPY_DEFINITION
              and _same(sidecar.get("entropy_definition"), entropy), "entropy definition missing or mismatch")
     pin = sidecar.get("upstream_pin")
     _require(isinstance(pin, str) and bool(_HEX40.fullmatch(pin)) and pin != "0" * 40,
@@ -145,7 +271,14 @@ def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval
              and all(_digest(d) for d in leaf_hashes.values())
              and type(sidecar.get("source_leaf_count_verified")) is int
              and sidecar["source_leaf_count_verified"] == len(leaf_hashes), "leaf digest binding mismatch")
-    expected = _case_map(retrieval["results"]["typed_dag"]["cases"])
+    budget = retrieval.get("budget_each")
+    _require(type(budget) is int and 1 <= budget <= _MAX_RETRIEVAL_BUDGET, "retrieval budget mismatch")
+    records = _record_catalog(retrieval, leaf_hashes)
+    typed = retrieval["results"]["typed_dag"]
+    expected = _case_map(typed["cases"])
+    for row in expected.values():
+        _validate_retrieval_case(row, records, leaf_hashes, budget)
+    _validate_typed_result(typed, expected)
     actual = _case_map(sidecar.get("records"))
     _require(actual.keys() == expected.keys(), "fixture case set mismatch")
     _require(type(sidecar.get("checker_invocations")) is int
@@ -155,9 +288,6 @@ def _check_sidecar(sidecar: dict[str, Any], retrieval: dict[str, Any], retrieval
         _exact_fields(record, {"scope", "source_receipt_sha256", "retrieval_evaluation",
                               "static_declaration_ascii", "static_declaration_sha256",
                               "source_slots", "willay_static"}, "fixture sidecar case fields")
-        _exact_fields(row, {"scope", "status", "answer", "correct", "entropy_bits",
-                          "gold_evidence", "gold_recall", "retrieved", "source_record_sha256",
-                          "evidence", "independent_sources"}, "retrieval fixture case fields")
         evaluation = {
             "status": row["status"], "answer": row["answer"],
             "correct_development_fixture": row["correct"], "entropy_bits": row["entropy_bits"],
@@ -248,7 +378,10 @@ def bind_review_adjunct(
 
     Opt-in pure function; caller owns reference authenticity. The returned
     adjunct contains no candidate content, raw evidence or executable actions.
-    No current workflow calls this adapter.
+    Internal source-label counts, verdict and recall are recomputed over synthetic
+    records; declared gold relevance, reported correctness and true source
+    independence are not independently proven. Unmapped navigation IDs are
+    opaque. No current workflow calls this adapter.
     """
     _require(isinstance(source_revision, str) and bool(_HEX40.fullmatch(source_revision))
              and source_revision != "0" * 40, "missing exact source revision")
