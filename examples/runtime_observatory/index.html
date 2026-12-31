@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>SZL | Runtime Evidence Observatory</title>
+<style>
+:root{--bg:#080e1b;--surface:#101b2e;--surface-alt:#132137;--line:#2c405b;--text:#e9f0ff;--muted:#a6b9d2;--blue:#91d6ff;--amber:#ffd580;--violet:#c5adff;--gray:#b7c3d2;--red:#ffb5ae;--radius:18px;--mono:ui-monospace,"Cascadia Code",Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 25% 0%,#162c46 0,transparent 45%),var(--bg);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--text);line-height:1.55}a{color:var(--blue)}.shell{max-width:1480px;padding:24px clamp(18px,4vw,62px) 40px;margin:auto}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.brand{display:flex;align-items:center;gap:13px;letter-spacing:.17em;font-size:.78rem;color:var(--muted);font-weight:750}.logo{width:40px;height:40px;display:grid;place-items:center;border:1px solid #527499;border-radius:50%;font-family:var(--mono);font-size:11px;color:var(--blue);box-shadow:inset 0 0 20px #4f8ca332}.badge{display:inline-flex;gap:.5em;align-items:center;border:1px solid #76643b;background:#2a241a;color:var(--amber);font-weight:750;font-size:.75rem;letter-spacing:.09em;padding:7px 12px;border-radius:99px}.badge::before{content:'◇';font-size:1rem}.hero{margin:30px 0 21px;max-width:950px}.eyebrow{text-transform:uppercase;letter-spacing:.18em;color:var(--blue);font-size:.75rem;font-weight:800}h1{margin:6px 0 10px;font-size:clamp(2rem,5vw,3.65rem);letter-spacing:-.045em;line-height:1.12;font-weight:720}.hero p{max-width:780px;color:var(--muted);font-size:1rem;margin:0}.boundary{padding:13px 17px;background:#201f25;border:1px solid #77673d;border-radius:12px;color:#ffe2a9;font-size:.88rem;display:flex;align-items:flex-start;gap:10px}.boundary strong{color:#ffdda0}.boundary span{font-weight:800;flex:none}.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:25px 0}.stat{padding:17px 19px;background:linear-gradient(155deg,#172738,#111e30 70%);border:1px solid var(--line);border-radius:14px;min-height:110px}.stat .caption{font-size:.76rem;letter-spacing:.11em;text-transform:uppercase;color:var(--muted);font-weight:700}.stat .num{font-size:2.15rem;line-height:1.2;font-weight:780;margin:8px 0 4px;font-variant-numeric:tabular-nums}.stat .sub{font-size:.76rem;color:var(--muted)}.stat:nth-child(2) .num{color:var(--blue)}.stat:nth-child(3) .num{color:var(--amber)}.stat:nth-child(4) .num{color:var(--violet)}.grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.75fr);gap:17px}.card{border:1px solid var(--line);background:linear-gradient(150deg,var(--surface),#0e192a);border-radius:var(--radius);padding:20px;min-width:0}.card h2{margin:0 0 3px;font-size:1.25rem;letter-spacing:-.025em}.card-intro{margin:0 0 12px;font-size:.83rem;color:var(--muted)}.constellation{width:100%;height:auto;display:block;max-height:400px}.orbital{stroke:#2c405d;fill:none;stroke-width:1;stroke-dasharray:4 5}.connector{stroke:#364964;stroke-width:1;opacity:.72}.node{stroke-width:2.2}.node-difference{fill:#132d44;stroke:var(--blue)}.node-nochange{fill:#172538;stroke:var(--gray)}.node-drift{fill:#322714;stroke:var(--amber)}.node-other{fill:#2d2549;stroke:var(--violet)}.orbit-label{fill:var(--muted);font:12px system-ui,sans-serif;paint-order:stroke;stroke:var(--bg);stroke-width:2px;stroke-linecap:round}.orbit-center{fill:#20364b;stroke:#6d9fbb;stroke-width:2}.orbit-center-text{font:700 11px system-ui,sans-serif;fill:var(--text);letter-spacing:.12em}.legend{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:.75rem;color:var(--muted);margin:5px 0 0}.legend span{display:inline-flex;align-items:center;gap:6px}.dot{width:10px;height:10px;border-radius:50%;background:transparent;display:inline-block;border:2px solid var(--gray)}.dot.difference{border-color:var(--blue)}.dot.drift{border-color:var(--amber)}.dot.other{border-color:var(--violet)}.ledger{padding:0;list-style:none;margin:16px 0 0}.ledger li{padding:11px 0;border-top:1px solid #263751;display:flex;justify-content:space-between;align-items:flex-start;gap:15px}.ledger li:first-child{border-top:0;padding-top:0}.ledger strong{font-size:.83rem;white-space:nowrap}.ledger span{font-size:.82rem;color:var(--muted);text-align:right;word-break:break-word}.digest{padding:10px;background:#091423;border-radius:9px;border:1px solid #2b3d57;font:12px/1.5 var(--mono);color:var(--blue);overflow-wrap:anywhere;margin-top:6px}.hint{font-size:.8rem;color:var(--muted);margin-top:14px}.table-card{margin-top:18px;padding:0;overflow:hidden}.table-heading{padding:20px}.table-panel{overflow-x:auto;border-top:1px solid var(--line)}table{width:100%;border-collapse:collapse;min-width:1040px;text-align:left;font-size:.81rem}thead{background:#18273c}th{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.065em;font-weight:750;white-space:nowrap}th,td{padding:11px 14px;vertical-align:top}tbody tr{border-bottom:1px solid #21344c}tbody tr:last-child{border-bottom:0}tbody tr:nth-child(even){background:#14213666}td{color:var(--text);word-break:break-word}td.numeric{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}.small{font-size:.76rem;color:var(--muted)}.pill{display:inline-block;font-family:var(--mono);font-size:.72rem;line-height:1.4;padding:4px 7px;border:1px solid #465b78;border-radius:6px;color:var(--gray);background:#19283a;white-space:normal;overflow-wrap:anywhere}.pill.difference{color:var(--blue);border-color:#386c8c;background:#172b40}.pill.drift{color:var(--amber);border-color:#79603a;background:#2d261c}.pill.other{color:var(--violet);border-color:#645185;background:#27213c}.state{margin-top:18px;padding:17px;border:1px solid var(--line);background:#111f35;border-radius:12px;color:var(--muted)}.state.error{border-color:#8f564f;background:#352323;color:var(--red)}.loading-note{color:var(--muted);font-size:.84rem}.hidden,[hidden]{display:none!important}.footer{display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap;margin-top:25px;font-size:.8rem;color:var(--muted)}.footer code{font-family:var(--mono);color:var(--blue)}:focus-visible{outline:3px solid var(--blue);outline-offset:3px}.skip{position:absolute;left:-9999px;top:auto}.skip:focus{left:15px;top:15px;z-index:5;background:var(--surface);padding:10px 15px;border-radius:8px}
+@media(max-width:940px){.grid{grid-template-columns:1fr}.summary{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:510px){.shell{padding:16px}.summary{gap:8px}.stat{padding:12px;min-height:99px}.stat .num{font-size:1.8rem}.card{padding:15px}.table-card{padding:0}.table-heading{padding:15px}.hero{margin-top:23px}.brand{font-size:.68rem;letter-spacing:.1em}.badge{font-size:.66rem}.ledger strong{white-space:normal}.constellation{min-height:220px}.orbit-label{font-size:10px}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to observatory</a>
+<div class="shell">
+<header class="top"><div class="brand"><div class="logo" aria-hidden="true">SZL</div><span>SZL HOLDINGS<br>RESEARCH SYSTEMS</span></div><span class="badge">SYNTHETIC · READ ONLY</span></header>
+<main id="main">
+<section class="hero"><p class="eyebrow">Muyu · Runtime evidence plane</p><h1>Runtime Evidence<br>Observatory</h1><p>Visualizing declared versus observed state. An observation is not a permission, and a synthetic record is not production proof.</p></section>
+<div class="boundary"><span aria-hidden="true">◇</span><div><strong>Research boundary:</strong> All records on this page are fictional test fixtures. No host, GPU, model, or deployment is controlled by this interface. Production authority is explicitly absent.</div></div>
+<div id="load-status" class="state" role="status" aria-live="polite">Reading the local synthetic evidence snapshot…</div>
+<section id="observatory" hidden aria-label="Synthetic evidence snapshot">
+<div class="summary" aria-label="Fixture summary">
+<div class="stat"><div class="caption">Records</div><div id="count-total" class="num">—</div><div class="sub">Returned in this snapshot</div></div>
+<div class="stat"><div class="caption">Difference</div><div id="count-difference" class="num">—</div><div class="sub">Comparable fictional change</div></div>
+<div class="stat"><div class="caption">Composition drift</div><div id="count-drift" class="num">—</div><div class="sub">Declared identity differs</div></div>
+<div class="stat"><div class="caption">Unresolved</div><div id="count-unresolved" class="num">—</div><div class="sub">Unknown, incomparable, or other</div></div>
+</div>
+<div class="grid">
+<section class="card" aria-labelledby="constellation-title"><h2 id="constellation-title">Evidence constellation</h2><p class="card-intro">Each orbit node is one returned fictional observation. Position is illustrative, not a spatial or causal measurement.</p>
+<svg id="constellation" class="constellation" viewBox="0 0 640 340" role="img" aria-labelledby="svg-title svg-desc" xmlns="http://www.w3.org/2000/svg"><title id="svg-title">Evidence constellation</title><desc id="svg-desc">No data loaded. The table below provides a complete accessible equivalent.</desc><ellipse class="orbital" cx="320" cy="170" rx="244" ry="113"/><ellipse class="orbital" cx="320" cy="170" rx="170" ry="79"/><ellipse class="orbital" cx="320" cy="170" rx="105" ry="50"/><g id="edges"></g><circle class="orbit-center" cx="320" cy="170" r="40"/><text class="orbit-center-text" x="320" y="165" text-anchor="middle">MUYU</text><text class="orbit-label" x="320" y="184" text-anchor="middle">EVIDENCE</text><g id="nodes"></g></svg>
+<div class="legend" aria-label="Constellation legend"><span><i class="dot difference" aria-hidden="true"></i>Observed difference</span><span><i class="dot drift" aria-hidden="true"></i>Composition drift</span><span><i class="dot" aria-hidden="true"></i>No change</span><span><i class="dot other" aria-hidden="true"></i>Unresolved</span></div>
+</section>
+<section class="card" aria-labelledby="manifest-title"><h2 id="manifest-title">Snapshot manifest</h2><p class="card-intro">The API reports the evidence contract and receipt identity. This page does not independently verify the receipt.</p><ul class="ledger"><li><strong>Schema</strong><span id="schema">—</span></li><li><strong>Data mode</strong><span id="mode">—</span></li><li><strong>Authority</strong><span id="authority">—</span></li><li><strong>Backend counts</strong><span id="count-verification">—</span></li></ul><h3 style="font-size:.78rem;margin:16px 0 2px;letter-spacing:.06em;text-transform:uppercase">Reported receipt SHA-256</h3><div id="receipt" class="digest">—</div><p class="hint">Metrics and verdicts are presented as returned. Unknown inputs remain unknown. The receipt hash alone does not establish truth, authorization, or independent proof.</p></section>
+</div>
+<section class="card table-card" aria-labelledby="records-title"><div class="table-heading"><h2 id="records-title">Observation records</h2><p class="card-intro">Complete textual equivalent of the constellation, including source labels, values and reasons.</p></div><div class="table-panel" tabindex="0" aria-label="Scrollable observation table"><table><thead><tr><th scope="col">Record</th><th scope="col">Subject / metric</th><th scope="col">Before</th><th scope="col">After</th><th scope="col">Evidence label</th><th scope="col">Composition</th><th scope="col">Verdict</th><th scope="col">Reason</th></tr></thead><tbody id="records"></tbody></table></div></section>
+</section>
+</main>
+<footer class="footer"><span>Willay · Quartet · Khipu · Muyu — evidence research prototype</span><span>Local snapshot endpoint: <code>/api/observations</code></span></footer>
+</div>
+<script>
+(() => {
+  'use strict';
+  const byId = id => document.getElementById(id);
+  const text = (node, value) => { node.textContent = value; };
+  const NS = 'http://www.w3.org/2000/svg';
+  const SCHEMA = 'szl.runtime-observatory/v1';
+  const MAX_RECORDS = 256;
+  function scalar(value) {
+    if (value === null || value === undefined || value === '') return 'Unavailable';
+    if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'Unavailable';
+    if (typeof value === 'boolean') return String(value);
+    return typeof value === 'string' ? value : 'Unavailable';
+  }
+  function validRow(row) {
+    return row && typeof row === 'object' && !Array.isArray(row) &&
+      ['id','subject','metric','unit','evidence_label','composition_status','verdict','reason'].every(k => typeof row[k] === 'string' && row[k].length <= 4096) && row.id.length > 0 && row.evidence_label === 'Synthetic' &&
+      (!Object.hasOwn(row,'fixture_declared_label') || (typeof row.fixture_declared_label === 'string' && row.fixture_declared_label.length <= 4096)) &&
+      ['before','after'].every(k => Object.hasOwn(row,k) && (row[k] === null || ['number','string','boolean'].includes(typeof row[k])));
+  }
+  function validate(data) {
+    if (!data || typeof data !== 'object' || data.schema !== SCHEMA || data.mode !== 'SYNTHETIC' || data.production_authority !== false) throw new Error('The returned snapshot does not match the required synthetic, read-only evidence contract.');
+    if (!Array.isArray(data.observations) || data.observations.length > MAX_RECORDS || !data.observations.every(validRow)) throw new Error('The returned observation list is missing or invalid.');
+    const ids = new Set(data.observations.map(row => row.id));
+    if (ids.size !== data.observations.length) throw new Error('Duplicate observation IDs prevent an unambiguous visualization.');
+    if (!data.counts || typeof data.counts !== 'object' || Array.isArray(data.counts)) throw new Error('The returned count summary is invalid.');
+    if (typeof data.receipt_sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(data.receipt_sha256)) throw new Error('The returned receipt identity is missing or invalid.');
+    return data;
+  }
+  function category(verdict) {
+    if (verdict === 'OBSERVED_DIFFERENCE') return 'difference';
+    if (verdict === 'COMPOSITION_DRIFT') return 'drift';
+    if (verdict === 'NO_CHANGE') return 'nochange';
+    return 'other';
+  }
+  function pill(value, tone) {
+    const el = document.createElement('span');el.className = 'pill' + (tone ? ' '+tone : '');text(el,scalar(value));return el;
+  }
+  function element(tag,label,cls){const el=document.createElement(tag);if(cls)el.className=cls;if(label!==undefined)text(el,label);return el;}
+  function svgElement(name, attrs) { const el = document.createElementNS(NS,name); for (const [k,v] of Object.entries(attrs)) el.setAttribute(k,String(v)); return el; }
+  function renderConstellation(rows) {
+    const nodes=byId('nodes'), edges=byId('edges');nodes.replaceChildren();edges.replaceChildren();
+    // Keep small and readable. Each node maps 1:1 to a record; no edge claims a causal relationship.
+    const n=rows.length;
+    rows.forEach((row,index) => {
+      const ring = n > 24 && index % 2 ? 1 : 0;
+      const angle = -Math.PI/2 + index * Math.PI*2 / Math.max(n,1);
+      const rx=ring ? 170 : 244, ry=ring ? 79 : 113;
+      const x=320+rx*Math.cos(angle), y=170+ry*Math.sin(angle);
+      const type=category(row.verdict), radius=n>40?4:n>20?6:9;
+      edges.append(svgElement('line',{x1:320,y1:170,x2:x,y2:y,class:'connector'}));
+      const group=svgElement('g',{}), title=svgElement('title',{});
+      text(title,`${row.id}: ${row.subject} / ${row.metric} — ${row.verdict}. Evidence: ${row.evidence_label}.`);
+      group.append(title,svgElement('circle',{cx:x,cy:y,r:radius,class:'node node-'+type}));
+      if(n<=18){const label=svgElement('text',{x:x+Math.cos(angle)*16,y:y+Math.sin(angle)*21+4,'text-anchor':Math.cos(angle)>.25?'start':Math.cos(angle)<-.25?'end':'middle',class:'orbit-label'});text(label,row.id.length>14?row.id.slice(0,12)+'…':row.id);group.append(label);}
+      nodes.append(group);
+    });
+    text(byId('svg-desc'),`${n} fixture observation${n===1?'':'s'} arranged in non-causal orbits, color-coded by reported verdict. The detailed observation table provides all values and labels.`);
+  }
+  function renderRows(rows) {
+    const tbody=byId('records');tbody.replaceChildren();
+    if (!rows.length) { const tr=element('tr'),td=element('td','No observation records returned.');td.colSpan=8;tr.append(td);tbody.append(tr);return; }
+    for(const row of rows){const tr=element('tr');
+      const identity=element('td');identity.append(element('strong',row.id));
+      const subject=element('td');subject.append(element('strong',row.subject),element('div',row.metric+(row.unit?' · '+row.unit:''),'small'));
+      const before=element('td',scalar(row.before),'numeric'),after=element('td',scalar(row.after),'numeric');
+      const evidence=element('td');evidence.append(pill(row.evidence_label,'other'));if(row.fixture_declared_label)evidence.append(element('div','Fixture declares: '+row.fixture_declared_label,'small'));
+      const composition=element('td');composition.append(pill(row.composition_status,row.composition_status==='COMPOSITION_DRIFT'||row.composition_status==='DRIFT'?'drift':'other'));
+      const verdict=element('td');verdict.append(pill(row.verdict,category(row.verdict)));
+      tr.append(identity,subject,before,after,evidence,composition,verdict,element('td',row.reason));tbody.append(tr);
+    }
+  }
+  function backendCounts(data) {
+    const groups = Object.create(null);
+    for (const row of data.observations) groups[row.verdict]=(groups[row.verdict]||0)+1;
+    const keys=Object.keys(data.counts);
+    if(!keys.length)return 'No summary values reported';
+    const verdictKeys = keys.filter(k=>k!=='total');
+    const aligned = Object.keys(groups).every(k=>Object.hasOwn(data.counts,k)) && verdictKeys.every(k=>data.counts[k]===(groups[k]||0));
+    const totalAligned = !Object.hasOwn(data.counts,'total')||data.counts.total===data.observations.length;
+    if (!aligned||!totalAligned) return 'Reported/derived count mismatch';
+    return `${keys.length} reported count key(s) match`;
+  }
+  function render(data){
+    const rows=data.observations, categories=rows.map(row=>category(row.verdict));
+    text(byId('count-total'),String(rows.length));text(byId('count-difference'),String(categories.filter(x=>x==='difference').length));text(byId('count-drift'),String(categories.filter(x=>x==='drift').length));text(byId('count-unresolved'),String(categories.filter(x=>x==='other').length));
+    text(byId('schema'),data.schema);text(byId('mode'),data.mode);text(byId('authority'),'NONE · false');text(byId('receipt'),data.receipt_sha256);text(byId('count-verification'),backendCounts(data));
+    renderRows(rows);renderConstellation(rows);byId('observatory').hidden=false;byId('load-status').hidden=true;
+  }
+  async function load() {
+    try {
+      const response=await fetch('/api/observations',{method:'GET',headers:{Accept:'application/json'},cache:'no-store',credentials:'omit',redirect:'error'});
+      if(!response.ok) throw new Error('The local evidence endpoint did not return a successful response.');
+      const data=validate(await response.json());render(data);
+    } catch(error) {
+      const status=byId('load-status');status.classList.add('error');text(status,'Unavailable: '+(error instanceof Error?error.message:'Unknown snapshot error.')+' No observation or production authority is inferred.');byId('observatory').hidden=true;
+    }
+  }
+  load();
+})();
+</script>
+</body>
+</html>
